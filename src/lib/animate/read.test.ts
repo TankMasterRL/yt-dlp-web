@@ -436,6 +436,36 @@ describe('readImage', () => {
 		it('refuses one whose size it cannot find', () => {
 			expect(readImage(still([box('irot', [1])]))).toBeNull();
 		});
+
+		it('refuses one whose item boxes end before their fields do, last in the file or not', () => {
+			/** A 400 × 300 still: its primary item box, and its property associations. */
+			const file = (pitm: number[], ipma: number[], pitmLast: boolean) => {
+				const iprp = box('iprp', box('ipco', ispe(400, 300)), ipma);
+				return Uint8Array.from([
+					...box('ftyp', bytes('avif'), u32be(0), bytes('mif1')),
+					...fullBox('meta', 0, 0, ...(pitmLast ? [iprp, pitm] : [pitm, iprp]))
+				]);
+			};
+			const pitm = fullBox('pitm', 0, 0, u16(1));
+			const ipma = fullBox('ipma', 0, 0, u32be(1), [...u16(1), 1, 0x81]);
+			const cutPitm = [
+				fullBox('pitm', 0, 0), // no item ID
+				fullBox('pitm', 1, 0, u16(1)) // half of a version 1 item ID
+			];
+			const cutIpma = [
+				fullBox('ipma', 0, 0, [0, 0]), // half of the entry count
+				fullBox('ipma', 0, 0, u32be(1), [0]), // half of the item ID
+				fullBox('ipma', 0, 0, u32be(1), [...u16(1)]), // no association count
+				fullBox('ipma', 0, 0, u32be(1), [...u16(1), 2, 0x81]), // one association of two
+				fullBox('ipma', 0, 1, u32be(1), [...u16(1), 1, 0x80]), // half a 16-bit one
+				fullBox('ipma', 0, 0, u32be(2), [...u16(1), 1, 0x81]) // one entry of two
+			];
+			for (const pitmLast of [true, false]) {
+				expect(readImage(file(pitm, ipma, pitmLast))).toMatchObject({ width: 400, height: 300 });
+				for (const cut of cutPitm) expect(readImage(file(cut, ipma, pitmLast))).toBeNull();
+				for (const cut of cutIpma) expect(readImage(file(pitm, cut, pitmLast))).toBeNull();
+			}
+		});
 	});
 
 	describe('JPEG XL', () => {
