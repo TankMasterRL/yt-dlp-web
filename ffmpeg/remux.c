@@ -48,6 +48,7 @@
 #include "libavutil/mathematics.h"
 #include "libavutil/mem.h"
 #include "libavutil/pixfmt.h"
+#include "libavutil/timestamp.h"
 
 typedef struct InputStream {
     /* DTS estimate, as ffmpeg keeps it (ist_dts_update), in AV_TIME_BASE. */
@@ -60,7 +61,12 @@ typedef struct Input {
     const char      *format;
     AVDictionary    *options;
     AVFormatContext *ctx;
+    /* One for each stream there was once the file was probed: streams are
+     * mapped then, and a stream that appears later is never copied. */
     InputStream     *streams;
+    int              nb_streams;
+    /* Streams below this have been reported (report_new_stream). */
+    int              nb_streams_warn;
     /* Added to every timestamp: the file starts at zero (AV_TIME_BASE). */
     int64_t          ts_offset;
     /* Of the last packet read (AV_TIME_BASE); the next read is from the
@@ -486,7 +492,8 @@ static int open_inputs(Remux *r)
         in->streams = av_calloc(FFMAX(in->ctx->nb_streams, 1), sizeof(*in->streams));
         if (!in->streams)
             return AVERROR(ENOMEM);
-        for (unsigned j = 0; j < in->ctx->nb_streams; j++)
+        in->nb_streams = in->nb_streams_warn = in->ctx->nb_streams;
+        for (int j = 0; j < in->nb_streams; j++)
             in->streams[j].next_dts = AV_NOPTS_VALUE;
         in->ts_offset = in->ctx->start_time == AV_NOPTS_VALUE ? 0 : -in->ctx->start_time;
         in->last_dts  = INT64_MIN;
@@ -941,6 +948,20 @@ static int write_packet(Remux *r, OutputStream *os, AVPacket *pkt, int64_t dts_e
     return ret;
 }
 
+/* ffmpeg's report_new_stream(): once for each stream that appears mid-file. */
+static void report_new_stream(Input *in, const AVPacket *pkt)
+{
+    const AVStream *st = in->ctx->streams[pkt->stream_index];
+    const char *type = av_get_media_type_string(st->codecpar->codec_type);
+    AVRational tb = st->time_base; /* FFmpeg before 7.0 takes no const one */
+
+    if (pkt->stream_index < in->nb_streams_warn)
+        return;
+    av_log(NULL, AV_LOG_WARNING, "New %s stream with index %d at pos:%"PRId64" and DTS:%ss\n",
+           type ? type : "unknown", pkt->stream_index, pkt->pos, av_ts2timestr(pkt->dts, &tb));
+    in->nb_streams_warn = pkt->stream_index + 1;
+}
+
 static int copy_packets(Remux *r)
 {
     AVPacket *pkt = av_packet_alloc(), *copy = av_packet_alloc();
@@ -970,9 +991,14 @@ static int copy_packets(Remux *r)
                    av_err2str(ret));
             goto end;
         }
-        /* A stream that appeared mid-file was never mapped. */
-        if (pkt->stream_index >= in->ctx->nb_streams ||
-            in->ctx->streams[pkt->stream_index]->discard == AVDISCARD_ALL) {
+        /* A stream that appeared mid-file was never mapped, and has no
+         * InputStream: the demuxer's count has grown past in->nb_streams. */
+        if (pkt->stream_index >= in->nb_streams) {
+            report_new_stream(in, pkt);
+            av_packet_unref(pkt);
+            continue;
+        }
+        if (in->ctx->streams[pkt->stream_index]->discard == AVDISCARD_ALL) {
             av_packet_unref(pkt);
             continue;
         }

@@ -15,6 +15,7 @@ import {
 	type NodeCore,
 	type NodeFFmpegCore
 } from '../../../tests/helpers/ffmpeg';
+import { concat } from '../../../tests/helpers/oracle';
 
 const fixture = (name: string) =>
 	new Uint8Array(readFileSync(new URL(`../../../tests/fixtures/media/${name}`, import.meta.url)));
@@ -82,19 +83,27 @@ function probe(bytes: Uint8Array, entries = 'stream=codec_name,codec_type'): Pro
 const streamsOf = (bytes: Uint8Array) =>
 	(probe(bytes).streams ?? []).map((st) => `${st.codec_name},${st.codec_type}`);
 
-/** Remux files (name → bytes) with the remux core: the output's bytes, or its errors thrown. */
-function remux(files: Record<string, Uint8Array>, args: string[]): Uint8Array {
+/**
+ * Remux files (name → bytes) with the remux core: the output's bytes and what
+ * it logged (errors, unless `args` ask for more), or its errors thrown.
+ */
+function remuxLogged(
+	files: Record<string, Uint8Array>,
+	args: string[]
+): { output: Uint8Array; log: string[] } {
 	for (const [name, bytes] of Object.entries(files)) core.FS.writeFile(`/${name}`, bytes);
 	try {
 		const { code, errors } = run(core, [...args, '/out']);
 		if (code !== 0) throw new Error(errors.join('\n') || `exit code ${code}`);
-		return core.FS.readFile('/out');
+		return { output: core.FS.readFile('/out'), log: errors };
 	} finally {
 		for (const name of [...Object.keys(files), 'out']) {
 			if (core.FS.readdir('/').includes(name)) core.FS.unlink(`/${name}`);
 		}
 	}
 }
+const remux = (files: Record<string, Uint8Array>, args: string[]) =>
+	remuxLogged(files, args).output;
 
 const ascii = (bytes: Uint8Array) => new TextDecoder('latin1').decode(bytes);
 
@@ -186,6 +195,40 @@ describe.skipIf(!remuxCoreBuilt())('the remux core', () => {
 			expect(probe(output, 'stream=codec_tag_string').streams).toEqual([
 				{ codec_tag_string: 'avc3' }
 			]);
+		});
+	});
+
+	describe('reads inputs as ffmpeg does', () => {
+		it('leaves out a stream that appears mid-file, and says so once', () => {
+			// MPEG-TS: video alone, then tables (version 1) adding AC-3 audio for a
+			// second, then video alone again (version 2) — long enough that the scan
+			// of the file's end for its duration sees no audio. Probing reads 32 KiB
+			// here, where a real file would play 5 MB first: either way the audio
+			// appears after the streams were mapped, and is not one of them.
+			const segment = (from: number, seconds: number, version: number, ...more: string[]) =>
+				encode(`segment-${version}.ts`, [
+					...['-f', 'lavfi', '-i', `testsrc=size=160x120:rate=10:duration=${seconds}`],
+					...more,
+					...['-c:v', 'mpeg2video', '-g', '1', '-q:v', '1', '-tables_version', `${version}`],
+					...['-output_ts_offset', `${from}`, '-f', 'mpegts']
+				]);
+			const late = concat([
+				segment(0, 2, 0),
+				segment(2, 1, 1, ...['-f', 'lavfi', '-i', 'sine=duration=1', '-c:a', 'ac3']),
+				segment(3, 6, 2)
+			]);
+			const { output, log } = remuxLogged({ v: late, a: AUDIO['Opus in WebM']() }, [
+				...['-loglevel', 'warning', '-probesize', '32k', '-analyzeduration', '100000'],
+				...['-i', '/v', '-i', '/a', '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy'],
+				...['-f', 'mp4']
+			]);
+			expect(log.filter((line) => line.startsWith('New '))).toEqual([
+				expect.stringMatching(/^New audio stream with index 1 at pos:\d+ and DTS:\d+(\.\d+)?s/)
+			]);
+			expect(streamsOf(output)).toEqual(['mpeg2video,video', 'opus,audio']);
+			// The video goes on past it, to the end (MP4 states each stream's duration).
+			const [shown] = probe(output, 'stream=duration').streams!;
+			expect(Number(shown.duration)).toBeGreaterThan(8.5);
 		});
 	});
 
