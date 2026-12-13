@@ -18,9 +18,11 @@
 		duration: number;
 		/** The animation's time range, marked where it is in the whole video. */
 		range: TimeRange;
+		/** The animation's other segments, marked fainter. */
+		others?: readonly TimeRange[];
 	}
 
-	let { view = $bindable(null), duration, range }: Props = $props();
+	let { view = $bindable(null), duration, range, others = [] }: Props = $props();
 
 	const EDGES: Edge[] = ['start', 'end'];
 	const LABEL: Record<Edge, string> = { start: 'Zoom from', end: 'Zoom to' };
@@ -117,6 +119,13 @@
 	onpointerdown={grabBar}
 >
 	<div class="layers" aria-hidden="true">
+		{#each others as other, i (i)}
+			<div
+				class="band other"
+				style:left="{percent(other.start)}%"
+				style:width="{percent(other.end - other.start)}%"
+			></div>
+		{/each}
 		<div
 			class="band"
 			style:left="{percent(range.start)}%"
@@ -201,6 +210,11 @@
 		min-width: 2px;
 		border-radius: 2px;
 		background: var(--accent);
+	}
+
+	/* The animation's other segments: the same stripe, faint. */
+	.band.other {
+		opacity: 0.35;
 	}
 
 	/* The stretch the timeline shows: framed in a neutral tone, apart from the range's accent. */

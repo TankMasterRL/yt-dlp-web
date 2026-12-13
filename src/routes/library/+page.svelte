@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { onMount } from 'svelte';
-	import { getGallery } from '#lib/animate/gallery.svelte.ts';
+	import { canReadFrames } from '#lib/animate/decode.ts';
+	import { getGallery, type MadeAnimation } from '#lib/animate/gallery.svelte.ts';
 	import { IMAGE_FILES, openImage, viewOpened } from '#lib/animate/opened.ts';
 	import type { ViewedImage } from '#lib/animate/viewed.ts';
 	import { appEndpoints } from '#lib/endpoints.ts';
@@ -19,6 +20,7 @@
 	import AnimationDialog from '#lib/ui/AnimationDialog.svelte';
 	import AnimationViewer from '#lib/ui/AnimationViewer.svelte';
 	import Animations from '#lib/ui/Animations.svelte';
+	import JoinDialog from '#lib/ui/JoinDialog.svelte';
 	import PlayerDialog from '#lib/ui/PlayerDialog.svelte';
 	import { saveFile } from '#lib/ui/save.ts';
 	import Spinner from '#lib/ui/Spinner.svelte';
@@ -55,6 +57,10 @@
 	/** The picked image being read, before the viewer opens. */
 	let reading = $state<string | null>(null);
 	let viewErrors = $state<string[]>([]);
+	/** Whether this browser can read animated images' frames, to join them (WebCodecs' ImageDecoder). */
+	const canJoin = canReadFrames();
+	/** The joiner, open: on an animation made here, or on nothing yet. */
+	let joining = $state<{ first: MadeAnimation | null } | null>(null);
 	let confirmDelete = $state<string | null>(null);
 	let notice = $state<string | null>(null);
 	const thumbnails = new Map<string, string>();
@@ -229,11 +235,18 @@
 		<button type="button" onclick={() => viewInput.click()} disabled={reading !== null}>
 			View animated images…
 		</button>
+		{#if canJoin}
+			<button type="button" onclick={() => (joining = { first: null })}>
+				Join animated images…
+			</button>
+		{/if}
 	</div>
 	<p class="hint">
 		Import videos you already have: they're copied into this browser's private storage, to play and
 		to make animated images from. Or animate one straight from your disk, without copying it — and
-		view animated images you already have the same way.
+		view animated images you already have the same way{canJoin
+			? ', or join them into one, one after another'
+			: ''}.
 	</p>
 	<input
 		bind:this={importInput}
@@ -283,7 +296,7 @@
 	{#each viewErrors as error, i (i)}<p class="error" role="alert">{error}</p>{/each}
 </section>
 
-<Animations {gallery} />
+<Animations {gallery} onjoin={canJoin ? (first) => (joining = { first }) : undefined} />
 
 {#if library.items.length}
 	<div class="controls">
@@ -444,7 +457,18 @@
 		file={animating.file}
 		item={animating.item}
 		onmade={(made, source) => gallery.add(made, source)}
+		onjoin={canJoin ? (first) => (joining = { first }) : undefined}
 		onclose={() => (animating = null)}
+	/>
+{/if}
+
+<!-- After the animation maker: opened from it, the joiner stands over it. -->
+{#if joining}
+	<JoinDialog
+		{gallery}
+		first={joining.first}
+		onmade={(made) => gallery.addJoined(made, made.shows)}
+		onclose={() => (joining = null)}
 	/>
 {/if}
 

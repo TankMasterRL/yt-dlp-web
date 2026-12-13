@@ -22,7 +22,10 @@ import {
 	outputSize,
 	revealTime,
 	sampleIndices,
+	sampleStretches,
 	setRangeEdge,
+	spanOf,
+	stretches,
 	suggestedFps,
 	type Rect
 } from './clip';
@@ -194,6 +197,29 @@ describe('frames', () => {
 	it('picks evenly spread frames to build the palette from', () => {
 		expect(sampleIndices(4, 16)).toEqual([0, 1, 2, 3]);
 		expect(sampleIndices(100, 5)).toEqual([0, 25, 50, 74, 99]);
+		// One alone is the middle one.
+		expect(sampleIndices(9, 1)).toEqual([4]);
+	});
+
+	it('picks palette frames from every stretch played in turn, a short one whole first', () => {
+		// All of them, when they fit.
+		expect(sampleStretches([3, 2], 16)).toEqual([0, 1, 2, 3, 4]);
+		// One stretch is spread over as ever.
+		expect(sampleStretches([100], 5)).toEqual(sampleIndices(100, 5));
+		// A share each, in turn: 6 frames are all taken, and the 12 before them give the rest.
+		expect(sampleStretches([12, 6], 16)).toEqual([
+			...[0, 1, 2, 4, 5, 6, 7, 9, 10, 11],
+			...[12, 13, 14, 15, 16, 17]
+		]);
+		// A short stretch after a long one is not left out (spread evenly, it had one frame).
+		expect(sampleStretches([300, 10], 16)).toEqual([
+			...sampleIndices(300, 8),
+			...sampleIndices(10, 8).map((i) => 300 + i)
+		]);
+		// More stretches than frames to take: one each from stretches spread across them.
+		expect(sampleStretches([1, 1, 1, 1, 1], 3)).toEqual([0, 2, 4]);
+		expect(sampleStretches([0, 4], 16)).toEqual([0, 1, 2, 3]);
+		expect(sampleStretches([], 16)).toEqual([]);
 	});
 
 	it('has a ceiling', () => {
@@ -293,23 +319,67 @@ describe('labels', () => {
 		expect(
 			animationFileName(
 				{ title: 'Big Buck: Fixture', formatId: '0' },
-				{ start: 0.5, end: 1.5 },
+				[{ start: 0.5, end: 1.5 }],
 				'gif'
 			)
 		).toBe('Big Buck_ Fixture (0.5s-1.5s) [0].gif');
 		const long = animationFileName(
 			{ title: 'x'.repeat(300), formatId: '1' },
-			{ start: 0, end: 2 },
+			[{ start: 0, end: 2 }],
 			'jxl'
 		);
 		expect(long).toMatch(/ \(0\.0s-2\.0s\) \[1\]\.jxl$/);
 		// APNG files are PNG files: every viewer opens them, animated or not.
-		expect(animationFileName({ title: 't', formatId: '2' }, { start: 0, end: 1 }, 'apng')).toBe(
+		expect(animationFileName({ title: 't', formatId: '2' }, [{ start: 0, end: 1 }], 'apng')).toBe(
 			't (0.0s-1.0s) [2].png'
 		);
 		// A video from this device has no format to name.
-		expect(animationFileName({ title: 'Holiday' }, { start: 1, end: 2 }, 'webp')).toBe(
+		expect(animationFileName({ title: 'Holiday' }, [{ start: 1, end: 2 }], 'webp')).toBe(
 			'Holiday (1.0s-2.0s).webp'
 		);
+	});
+
+	it('names every segment of an animation of several, and counts those past the third', () => {
+		const two = [
+			{ start: 0.5, end: 1 },
+			{ start: 1.5, end: 2 }
+		];
+		expect(animationFileName({ title: 'bbf-360' }, two, 'gif')).toBe(
+			'bbf-360 (0.5s-1.0s, 1.5s-2.0s).gif'
+		);
+		const five = [0, 2, 4, 6, 8].map((start) => ({ start, end: start + 1 }));
+		expect(animationFileName({ title: 'Clip', formatId: '0' }, five, 'apng')).toBe(
+			'Clip (0.0s-1.0s, 2.0s-3.0s, 4.0s-5.0s + 2 more) [0].png'
+		);
+		const long = animationFileName({ title: 'x'.repeat(300) }, five, 'gif');
+		expect(long).toMatch(/ \(0\.0s-1\.0s, 2\.0s-3\.0s, 4\.0s-5\.0s \+ 2 more\)\.gif$/);
+	});
+});
+
+describe('stretches', () => {
+	it('names each stretch, listed as a sentence would', () => {
+		expect(stretches([{ start: 0.5, end: 61.5 }])).toBe('0:00.5 to 1:01.5');
+		expect(
+			stretches([
+				{ start: 0.5, end: 1 },
+				{ start: 1.5, end: 2 }
+			])
+		).toBe('0:00.5 to 0:01.0 and 0:01.5 to 0:02.0');
+		expect(stretches([0, 2, 4].map((start) => ({ start, end: start + 1 })))).toBe(
+			'0:00.0 to 0:01.0, 0:02.0 to 0:03.0 and 0:04.0 to 0:05.0'
+		);
+	});
+});
+
+describe('spanOf', () => {
+	it('spans every range, in whatever order they come', () => {
+		expect(spanOf([{ start: 2, end: 3 }])).toEqual({ start: 2, end: 3 });
+		expect(
+			spanOf([
+				{ start: 3, end: 3.3 },
+				{ start: 0.5, end: 0.7 },
+				{ start: 1, end: 2 }
+			])
+		).toEqual({ start: 0.5, end: 3.3 });
 	});
 });

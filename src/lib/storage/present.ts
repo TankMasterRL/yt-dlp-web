@@ -3,7 +3,8 @@ import type { DownloadProgress } from '#lib/download/download.ts';
 import { formatBytes } from '#lib/formats.ts';
 import type { ItemStatus, LibraryItem } from './db';
 
-const MAX_TITLE = 160;
+/** The most of a title a file name keeps. */
+export const MAX_TITLE = 160;
 
 /**
  * A file name safe on Windows, macOS and Linux: no separators or reserved

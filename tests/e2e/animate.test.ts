@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs';
 import type { Download, Locator, Page } from '@playwright/test';
+import { GifEncoder } from '../../src/lib/animate/gif';
+import { buildPalette } from '../../src/lib/animate/quantize';
 import { decodeApng, decodePng } from '../helpers/apng';
 import { loadFFmpegCore } from '../helpers/ffmpeg';
-import { decodeGif } from '../helpers/gif';
+import { decodeGif, type DecodedGif } from '../helpers/gif';
 import { readAvif } from '../helpers/isobmff';
 import { decodeJxl } from '../helpers/jxl';
 import { oracle } from '../helpers/oracle';
@@ -732,6 +734,261 @@ test.describe('the animations made in this tab', () => {
 		await page.reload();
 		await expect(page.getByRole('button', { name: 'Animate a video file…' })).toBeVisible();
 		await expect(shelf).toHaveCount(0);
+
+		expect(await violations()).toEqual([]);
+		expect(consoleCsp).toEqual([]);
+	});
+});
+
+/**
+ * Each of `frames` is the clip's picture `pictures[i]`: the closest of them all (as ffmpeg.wasm
+ * decodes them, at the frames' size), and close to it. (Chromium's GIFs land at 3-7, the next
+ * closest at 8 and more, a blank frame 120; Firefox's colors are further from FFmpeg's.)
+ */
+function expectPictures(
+	frames: ArrayLike<number>[],
+	source: Uint8ClampedArray[],
+	pictures: number[]
+): void {
+	expect(frames).toHaveLength(pictures.length);
+	for (const [i, frame] of frames.entries()) {
+		const differences = source.map((s) => rmsDifference(frame, s));
+		const closest = differences.indexOf(Math.min(...differences));
+		const from = `frame ${i}, from each picture: ${differences.map((d) => d.toFixed(1)).join(' ')}`;
+		expect(closest, from).toBe(pictures[i]);
+		expect(differences[closest], from).toBeLessThan(20);
+	}
+}
+
+/** The colors of `colors.gif`'s frames, one each. */
+const COLORS = Array.from({ length: 6 }, (_, i) => [i * 50, 255 - i * 40, 90]);
+
+/**
+ * An animated GIF on the device, 160 × 90 (the clip's shape) and 0.5 s at 12 fps: six frames,
+ * each one color (`COLORS`), made by the app's own encoder.
+ */
+function colorsGif(): { name: string; mimeType: string; buffer: Buffer } {
+	const [width, height] = [160, 90];
+	const frames = COLORS.map((color) => {
+		const frame = new Uint8ClampedArray(width * height * 4);
+		for (let p = 0; p < frame.length; p += 4) frame.set([...color, 255], p);
+		return frame;
+	});
+	const gif = new GifEncoder({ width, height, palette: buildPalette(frames) });
+	// 1/12 s each, as centiseconds can: 8, 8, 9.
+	for (const [i, frame] of frames.entries()) gif.addFrame(frame, i % 3 === 2 ? 9 : 8);
+	return { name: 'colors.gif', mimeType: 'image/gif', buffer: Buffer.concat(gif.finish()) };
+}
+
+/** A frame's mean color, over RGBA pixels. */
+function meanColor(pixels: ArrayLike<number>): number[] {
+	const sum = [0, 0, 0];
+	for (let i = 0; i < pixels.length; i += 4) for (let c = 0; c < 3; c++) sum[c] += pixels[i + c];
+	return sum.map((s) => s / (pixels.length / 4));
+}
+
+/** Saves what `button` saves, expecting a name matching `name`; returns the saved GIF decoded. */
+async function saveGif(page: Page, button: Locator, name: RegExp): Promise<DecodedGif> {
+	const [download]: [Download, void] = await Promise.all([
+		page.waitForEvent('download'),
+		button.click()
+	]);
+	expect(download.suggestedFilename()).toMatch(name);
+	return decodeGif(
+		new Uint8Array(readFileSync((await probe('wait for the saved GIF', () => download.path()))!))
+	);
+}
+
+test.describe('animations of several stretches, and joined', () => {
+	test.describe.configure({ timeout: 240_000 });
+
+	test('plays stretches of a video one after another, and joins the animation with an image from the device', async ({
+		page
+	}) => {
+		const violations = await recordCspViolations(page);
+		const consoleCsp = recordConsoleCsp(page);
+		await withoutSavePicker(page);
+		// Straight from disk: no engine, no private storage, in every browser.
+		await page.goto('/library/');
+		await pickFiles(page, 'Animate a video file…', [FIXTURE_PATH]);
+		const dialog = page.getByRole('dialog', { name: 'Make an animated image' });
+		const start = dialog.getByRole('slider', { name: 'Start' });
+		const end = dialog.getByRole('slider', { name: 'End' });
+		await expect(end).toHaveAttribute('aria-valuemax', '2', { timeout: 15_000 });
+		await rateKnown(dialog);
+
+		// The first stretch, 0.5 s to 1.0 s: six pictures in, and twelve back from the clip's end.
+		for (let i = 0; i < 6; i++) await start.press('ArrowRight');
+		await end.press('End');
+		for (let i = 0; i < 12; i++) await end.press('ArrowLeft');
+		await expect(start).toHaveAttribute('aria-valuenow', '0.5');
+		await expect(end).toHaveAttribute('aria-valuenow', '1');
+		// One segment is no list of them.
+		const segments = dialog.getByRole('group', {
+			name: 'Segments, in the order the animation plays them'
+		});
+		await expect(segments).toHaveCount(0);
+
+		// Another, after it and as long: the time range is now its, and 1.5 s to 2.0 s.
+		await dialog.getByRole('button', { name: 'Add segment' }).click();
+		const chips = segments.getByRole('button');
+		await expect(chips).toHaveCount(2);
+		await expect(chips.nth(1)).toHaveAttribute('aria-pressed', 'true');
+		await expect(chips.nth(1)).toHaveAccessibleName('Segment 2: 0:01.0 to 0:01.5');
+		await end.press('End');
+		for (let i = 0; i < 6; i++) await start.press('ArrowRight');
+		await expect(start).toHaveAttribute('aria-valuenow', '1.5');
+		await expect(end).toHaveAttribute('aria-valuenow', '2');
+		await expect(chips.nth(0)).toHaveAccessibleName('Segment 1: 0:00.5 to 0:01.0');
+		await expect(chips.nth(1)).toHaveAccessibleName('Segment 2: 0:01.5 to 0:02.0');
+		await expect(dialog.getByText('In all 1.0 s')).toBeVisible();
+		await expect(dialog.getByText('GIF: 480 × 270 px · 12 frames')).toBeVisible();
+
+		// Played in another order, and back: the selected segment moves, and stays selected.
+		await dialog.getByRole('button', { name: 'Move segment 2 earlier' }).click();
+		await expect(chips.nth(0)).toHaveAccessibleName('Segment 1: 0:01.5 to 0:02.0');
+		await expect(chips.nth(0)).toHaveAttribute('aria-pressed', 'true');
+		await dialog.getByRole('button', { name: 'Move segment 1 later' }).click();
+		await expect(chips.nth(1)).toHaveAccessibleName('Segment 2: 0:01.5 to 0:02.0');
+		// Selecting one gives the time range back to it.
+		await chips.nth(0).click();
+		await expect(start).toHaveAttribute('aria-valuenow', '0.5');
+		await expect(end).toHaveAttribute('aria-valuenow', '1');
+
+		// One GIF of both, the first stretch's pictures then the second's.
+		await dialog.getByRole('button', { name: 'Create GIF' }).click();
+		const result = dialog.getByRole('region', { name: 'Your GIF' });
+		const failure = dialog.getByRole('alert');
+		await expect(result.or(failure)).toBeVisible({ timeout: 90_000 });
+		expect(await failure.allTextContents(), 'making the GIF').toEqual([]);
+		await expect(result).toContainText('480 × 270 px · 12 frames · 1.0 s');
+		// WebKit saves downloads with spaces as "_".
+		const gif = await saveGif(
+			page,
+			result.getByRole('button', { name: 'Save GIF' }),
+			/^bbf-360[ _]\(0\.5s-1\.0s,[ _]1\.5s-2\.0s\)\.gif$/
+		);
+		expect(gif).toMatchObject({ width: 480, height: 270, loop: 0 });
+		expect(gif.frames.reduce((sum, frame) => sum + frame.delay, 0)).toBe(100);
+		const source = await scaledFixtureFrames(480, 270);
+		const stretches = [6, 7, 8, 9, 10, 11, 18, 19, 20, 21, 22, 23];
+		expectPictures(
+			gif.frames.map((f) => f.canvas),
+			source,
+			stretches
+		);
+
+		// Joining needs the browser to read an animated image's frames (WebCodecs' ImageDecoder):
+		// where it can't, it is not offered.
+		const join = result.getByRole('button', { name: 'Join with other animated images…' });
+		if (
+			!(await probe('look for ImageDecoder', () => page.evaluate(() => 'ImageDecoder' in window)))
+		) {
+			await expect(result.getByRole('button', { name: 'Save GIF' })).toBeVisible();
+			await expect(join).toHaveCount(0);
+			await dialog.getByRole('button', { name: 'Close the animation maker' }).click();
+			await expect(page.getByRole('button', { name: 'Join animated images…' })).toHaveCount(0);
+			expect(await violations()).toEqual([]);
+			expect(consoleCsp).toEqual([]);
+			return;
+		}
+
+		// Joined, as made, with a GIF from the device: it plays after it, scaled to its size.
+		await join.click();
+		const joiner = page.getByRole('dialog', { name: 'Join animated images' });
+		const parts = joiner.getByRole('list', { name: 'Parts, in the order they play' });
+		const segmentsGif = 'GIF of bbf-360, 0:00.5 to 0:01.0 and 0:01.5 to 0:02.0';
+		await expect(parts.getByRole('listitem')).toHaveCount(1);
+		await expect(parts.getByRole('listitem').nth(0)).toContainText(segmentsGif);
+		await expect(parts.getByRole('listitem').nth(0)).toContainText(
+			'480 × 270 px · 12 frames · 1.0 s'
+		);
+		await expect(joiner.getByText('Add another to join with it.')).toBeVisible();
+		const [chooser] = await Promise.all([
+			page.waitForEvent('filechooser'),
+			joiner.getByRole('button', { name: 'Add images from this device…' }).click()
+		]);
+		await chooser.setFiles(colorsGif());
+		await expect(parts.getByRole('listitem')).toHaveCount(2);
+		await expect(parts.getByRole('listitem').nth(1)).toContainText('colors.gif');
+		await expect(parts.getByRole('listitem').nth(1)).toContainText(
+			'160 × 90 px · 6 frames · 0.5 s'
+		);
+		expect(await joiner.getByRole('alert').allTextContents()).toEqual([]);
+		// Both at 12 fps: joined at 12 fps, every frame of both shown as long as it was.
+		await expect(joiner.getByLabel('Format')).toHaveValue('gif');
+		await expect(joiner.getByLabel('Frame rate')).toHaveValue('12');
+		await expect(joiner.getByText('GIF: 480 × 270 px · 18 frames · 1.5 s')).toBeVisible();
+
+		await joiner.getByRole('button', { name: 'Join as GIF' }).click();
+		const joined = joiner.getByRole('region', { name: 'Your joined GIF' });
+		const joinFailure = joiner.getByRole('alert');
+		await expect(joined.or(joinFailure)).toBeVisible({ timeout: 90_000 });
+		expect(await joinFailure.allTextContents(), 'joining').toEqual([]);
+		await expect(joined).toContainText('480 × 270 px · 18 frames · 1.5 s');
+		const both = await saveGif(
+			page,
+			joined.getByRole('button', { name: 'Save GIF' }),
+			/^bbf-360[ _]\+[ _]colors\.gif$/
+		);
+		expect(both).toMatchObject({ width: 480, height: 270, loop: 0 });
+		expect(both.frames.reduce((sum, frame) => sum + frame.delay, 0)).toBe(150);
+		// The animation's twelve pictures, still each the clip's, read back and made again…
+		expectPictures(
+			both.frames.slice(0, 12).map((f) => f.canvas),
+			source,
+			stretches
+		);
+		// …then the device's six colors, each filling the picture: the palette is taken from both
+		// parts, the short one whole, so each is there as it is.
+		const shades = both.frames.slice(12).map((f) => meanColor(f.canvas));
+		for (const [i, shade] of shades.entries()) {
+			const offs = COLORS.map((color) => Math.max(...color.map((c, k) => Math.abs(shade[k] - c))));
+			const from = `color ${i}, ${shade.map(Math.round).join(', ')}: ${offs.map(Math.round).join(' ')}`;
+			expect(offs.indexOf(Math.min(...offs)), from).toBe(i);
+			expect(offs[i], from).toBeLessThan(3);
+		}
+		await joiner.getByRole('button', { name: 'Close the joiner' }).click();
+		await expect(joiner).toHaveCount(0);
+		await dialog.getByRole('button', { name: 'Close the animation maker' }).click();
+
+		// Both are kept on the library page, the joined one first, named for what they show.
+		const shelf = page.getByRole('region', { name: 'Animations' });
+		const cards = shelf
+			.getByRole('list', { name: 'Animations made in this tab' })
+			.getByRole('listitem');
+		const joinedGif = `${segmentsGif}, then colors.gif`;
+		await expect(cards).toHaveCount(2);
+		await expect(cards.nth(0).getByRole('figure')).toHaveAttribute('aria-label', joinedGif);
+		await expect(cards.nth(1).getByRole('figure')).toHaveAttribute('aria-label', segmentsGif);
+		await expect(cards.nth(0)).toContainText('2 joined');
+		await expect(cards.nth(1)).toContainText('0:00.5–0:01.0, 0:01.5–0:02.0');
+
+		// Joining from a card starts from it, and takes others made here.
+		await page
+			.getByRole('button', { name: `Join ${segmentsGif} with other animated images`, exact: true })
+			.click();
+		await expect(parts.getByRole('listitem')).toHaveCount(1);
+		await expect(parts.getByRole('listitem').nth(0)).toContainText(segmentsGif);
+		const made = joiner.getByLabel('Made in this tab');
+		await made.selectOption({ label: joinedGif });
+		await joiner.getByRole('button', { name: 'Add animation' }).click();
+		await expect(parts.getByRole('listitem')).toHaveCount(2);
+		await expect(parts.getByRole('listitem').nth(1)).toContainText(
+			'480 × 270 px · 18 frames · 1.5 s'
+		);
+		await expect(joiner.getByText('GIF: 480 × 270 px · 30 frames · 2.5 s')).toBeVisible();
+		await joiner.getByRole('button', { name: 'Remove part 1' }).click();
+		await expect(parts.getByRole('listitem')).toHaveCount(1);
+		await expect(parts.getByRole('listitem').nth(0)).toContainText(joinedGif);
+		await joiner.getByRole('button', { name: 'Close the joiner' }).click();
+
+		// And from the device alone, starting from nothing.
+		await page.getByRole('button', { name: 'Join animated images…' }).click();
+		await expect(joiner.getByText('Nothing to join yet')).toBeVisible();
+		await expect(joiner.getByRole('button', { name: 'Join as GIF' })).toBeDisabled();
+		await joiner.getByRole('button', { name: 'Close the joiner' }).click();
+		await expect(cards).toHaveCount(2);
 
 		expect(await violations()).toEqual([]);
 		expect(consoleCsp).toEqual([]);

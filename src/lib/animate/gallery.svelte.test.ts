@@ -1,15 +1,17 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import type { Animation } from './editor.svelte';
+import type { VideoAnimation } from './editor.svelte';
 import {
 	AnimationGallery,
+	animationTitle,
+	briefParts,
 	describeAnimation,
 	getGallery,
 	madeFileName,
 	viewMade
 } from './gallery.svelte';
 
-function animation(overrides: Partial<Animation> = {}): Animation {
+function animation(overrides: Partial<VideoAnimation> = {}): VideoAnimation {
 	return {
 		format: 'gif',
 		blob: new Blob([new Uint8Array(100)], { type: 'image/gif' }),
@@ -17,10 +19,16 @@ function animation(overrides: Partial<Animation> = {}): Animation {
 		height: 270,
 		frames: 24,
 		duration: 2,
-		range: { start: 0, end: 2 },
+		fps: 12,
+		segments: [{ start: 0, end: 2 }],
 		...overrides
 	};
 }
+
+const twoSegments = [
+	{ start: 0.5, end: 1 },
+	{ start: 1.5, end: 2 }
+];
 
 function setup() {
 	let now = 1_000;
@@ -47,25 +55,64 @@ describe('AnimationGallery', () => {
 		expect(gif).toMatchObject({
 			format: 'gif',
 			width: 480,
-			source: { title: 'Big Buck Fixture', formatId: '0' },
+			fps: 12,
+			parts: [
+				{
+					kind: 'video',
+					source: { title: 'Big Buck Fixture', formatId: '0' },
+					range: { start: 0, end: 2 }
+				}
+			],
 			madeAt: 1_000
 		});
-		expect(apng).toMatchObject({ format: 'apng', source: { title: 'bbf-360' }, madeAt: 6_000 });
+		expect(gif).not.toHaveProperty('segments');
+		expect(apng).toMatchObject({
+			format: 'apng',
+			parts: [{ kind: 'video', source: { title: 'bbf-360' } }],
+			madeAt: 6_000
+		});
 		expect(gif.id).not.toBe(apng.id);
 		expect(gallery.get(gif.id)).toBe(gif);
 		// What they hold, together.
 		expect(gallery.bytes).toBe(400);
 	});
 
-	it('copies what it is given: changing the source or the range later changes nothing kept', () => {
+	it('keeps every segment of a video, in order, as a part of what it shows', () => {
+		const { gallery } = setup();
+		const kept = gallery.add(animation({ segments: twoSegments }), { title: 'bbf-360' });
+		expect(kept.parts).toEqual([
+			{ kind: 'video', source: { title: 'bbf-360' }, range: { start: 0.5, end: 1 } },
+			{ kind: 'video', source: { title: 'bbf-360' }, range: { start: 1.5, end: 2 } }
+		]);
+	});
+
+	it('copies what it is given: changing the source or the segments later changes nothing kept', () => {
 		const { gallery } = setup();
 		const source = { title: 'Big Buck Fixture', formatId: '0', thumbnail: new Blob(['a still']) };
 		const range = { start: 0.5, end: 1.5 };
-		const kept = gallery.add(animation({ range }), source);
+		const kept = gallery.add(animation({ segments: [range] }), source);
 		source.title = 'Renamed';
 		range.end = 9;
-		expect(kept.source).toEqual({ title: 'Big Buck Fixture', formatId: '0' });
-		expect(kept.range).toEqual({ start: 0.5, end: 1.5 });
+		expect(kept.parts).toEqual([
+			{
+				kind: 'video',
+				source: { title: 'Big Buck Fixture', formatId: '0' },
+				range: { start: 0.5, end: 1.5 }
+			}
+		]);
+	});
+
+	it('keeps an animation joined of others, with the parts of each, copied', () => {
+		const { gallery } = setup();
+		const made = gallery.add(animation({ segments: twoSegments }), { title: 'bbf-360' });
+		const parts = [...made.parts, { kind: 'image' as const, name: 'colors.gif' }];
+		const { segments: _, ...joined } = animation({ frames: 18, duration: 1.5 });
+		const kept = gallery.addJoined(joined, parts);
+		parts.pop();
+		expect(gallery.items).toEqual([kept, made]);
+		expect(kept).toMatchObject({ frames: 18, duration: 1.5, madeAt: 1_000 });
+		expect(kept.parts).toEqual([...made.parts, { kind: 'image', name: 'colors.gif' }]);
+		expect(kept.parts[0]).not.toBe(made.parts[0]);
 	});
 
 	it('removes one, keeping the others in order; an unknown one is no matter', () => {
@@ -90,10 +137,26 @@ describe('AnimationGallery', () => {
 	});
 });
 
+/** A GIF of two segments of bbf-360 joined with an image from the device, and one of another video. */
+function joined() {
+	const { gallery } = setup();
+	const made = gallery.add(animation({ segments: twoSegments }), { title: 'bbf-360' });
+	const { segments: _, ...rest } = animation({ frames: 30, duration: 2.5 });
+	return gallery.addJoined(rest, [
+		...made.parts,
+		{ kind: 'image', name: 'colors.gif' },
+		{
+			kind: 'video',
+			source: { title: 'Big Buck Fixture', formatId: '0' },
+			range: { start: 0, end: 1 }
+		}
+	]);
+}
+
 describe('madeFileName', () => {
 	it('names the file after the video, the stretch it was made of and its format', () => {
 		const { gallery } = setup();
-		const kept = gallery.add(animation({ format: 'apng', range: { start: 0.5, end: 1.5 } }), {
+		const kept = gallery.add(animation({ format: 'apng', segments: [{ start: 0.5, end: 1.5 }] }), {
 			title: 'Big Buck Fixture',
 			formatId: '0'
 		});
@@ -101,23 +164,66 @@ describe('madeFileName', () => {
 		const fromDisk = gallery.add(animation(), { title: 'bbf-360' });
 		expect(madeFileName(fromDisk)).toBe('bbf-360 (0.0s-2.0s).gif');
 	});
+
+	it('names every segment of the video', () => {
+		const { gallery } = setup();
+		const kept = gallery.add(animation({ segments: twoSegments }), { title: 'bbf-360' });
+		expect(madeFileName(kept)).toBe('bbf-360 (0.5s-1.0s, 1.5s-2.0s).gif');
+	});
+
+	it('names a joined one after what it joins, each once, image names without their extension', () => {
+		expect(madeFileName(joined())).toBe('bbf-360 + colors + Big Buck Fixture.gif');
+	});
+});
+
+describe('animationTitle', () => {
+	it('is the video, or what is joined, each once in order', () => {
+		const { gallery } = setup();
+		expect(animationTitle(gallery.add(animation(), { title: 'bbf-360' }))).toBe('bbf-360');
+		expect(animationTitle(joined())).toBe('bbf-360 + colors.gif + Big Buck Fixture');
+	});
 });
 
 describe('describeAnimation', () => {
 	it('names an animation by its format, its video and the stretch of it', () => {
 		const { gallery } = setup();
-		const kept = gallery.add(animation({ format: 'jxl', range: { start: 0.5, end: 61.5 } }), {
+		const kept = gallery.add(animation({ format: 'jxl', segments: [{ start: 0.5, end: 61.5 }] }), {
 			title: 'Big Buck Fixture',
 			formatId: '0'
 		});
 		expect(describeAnimation(kept)).toBe('JPEG XL of Big Buck Fixture, 0:00.5 to 1:01.5');
+	});
+
+	it('names every segment, and everything joined in turn', () => {
+		const { gallery } = setup();
+		const three = [...twoSegments, { start: 3, end: 4 }];
+		const kept = gallery.add(animation({ segments: three }), { title: 'bbf-360' });
+		expect(describeAnimation(kept)).toBe(
+			'GIF of bbf-360, 0:00.5 to 0:01.0, 0:01.5 to 0:02.0 and 0:03.0 to 0:04.0'
+		);
+		expect(describeAnimation(joined())).toBe(
+			'GIF of bbf-360, 0:00.5 to 0:01.0 and 0:01.5 to 0:02.0, then colors.gif, then Big Buck Fixture, 0:00.0 to 0:01.0'
+		);
+	});
+});
+
+describe('briefParts', () => {
+	it('gives the stretches of a video, the first few, or how many were joined', () => {
+		const { gallery } = setup();
+		expect(briefParts(gallery.add(animation(), { title: 'bbf-360' }))).toBe('0:00.0–0:02.0');
+		const two = gallery.add(animation({ segments: twoSegments }), { title: 'bbf-360' });
+		expect(briefParts(two)).toBe('0:00.5–0:01.0, 0:01.5–0:02.0');
+		const four = [0, 2, 4, 6].map((start) => ({ start, end: start + 1 }));
+		const many = gallery.add(animation({ segments: four }), { title: 'bbf-360' });
+		expect(briefParts(many)).toBe('0:00.0–0:01.0, 0:02.0–0:03.0 + 2 more');
+		expect(briefParts(joined())).toBe('3 joined');
 	});
 });
 
 describe('viewMade', () => {
 	it('shows a kept animation by the video and the stretch it was made of, to save under its name', () => {
 		const { gallery } = setup();
-		const kept = gallery.add(animation({ format: 'apng', range: { start: 0.5, end: 1.5 } }), {
+		const kept = gallery.add(animation({ format: 'apng', segments: [{ start: 0.5, end: 1.5 }] }), {
 			title: 'Big Buck Fixture',
 			formatId: '0'
 		});
@@ -134,6 +240,17 @@ describe('viewMade', () => {
 			unshowable:
 				"This browser can't show APNG images. The file is fine: save it, and open it with a browser or viewer that can.",
 			fileName: 'Big Buck Fixture (0.5s-1.5s) [0].png'
+		});
+	});
+
+	it('shows a joined one by what it joins, in turn', () => {
+		const kept = joined();
+		expect(viewMade(kept)).toMatchObject({
+			title: 'bbf-360 + colors.gif + Big Buck Fixture',
+			what: 'GIF of 0:00.5 to 0:01.0 and 0:01.5 to 0:02.0 of bbf-360, then colors.gif, then 0:00.0 to 0:01.0 of Big Buck Fixture',
+			alt: 'The animated GIF: 0:00.5 to 0:01.0 and 0:01.5 to 0:02.0 of bbf-360, then colors.gif, then 0:00.0 to 0:01.0 of Big Buck Fixture',
+			details: '480 × 270 px · 30 frames · 2.5 s · 100 B',
+			fileName: 'bbf-360 + colors + Big Buck Fixture.gif'
 		});
 	});
 

@@ -1,19 +1,3 @@
-<script module lang="ts">
-	import { workerFormats, type FormatSupport } from '#lib/animate/client.ts';
-
-	/** Which formats this browser can make holds while the page is open: asked once, not per video. */
-	let formats: Promise<FormatSupport> | undefined;
-
-	function knownFormats(): Promise<FormatSupport> {
-		formats ??= workerFormats().catch((e: Error) => {
-			// Asked again next time: a worker that failed once may not fail twice.
-			formats = undefined;
-			throw e;
-		});
-		return formats;
-	}
-</script>
-
 <script lang="ts">
 	import {
 		FPS_CHOICES,
@@ -24,11 +8,13 @@
 		formatClipTime,
 		formatFps,
 		fullFrame,
+		revealTime,
+		stretches,
 		type TimeRange
 	} from '#lib/animate/clip.ts';
-	import { workerEncoder } from '#lib/animate/client.ts';
-	import { AnimationEditor, type Animation } from '#lib/animate/editor.svelte.ts';
-	import type { AnimationSource } from '#lib/animate/gallery.svelte.ts';
+	import { workerEncoder, type FormatSupport } from '#lib/animate/client.ts';
+	import { AnimationEditor, type VideoAnimation } from '#lib/animate/editor.svelte.ts';
+	import type { AnimationSource, MadeAnimation } from '#lib/animate/gallery.svelte.ts';
 	import { FORMATS, FORMAT_ORDER, QUALITY_CHOICES } from '#lib/animate/formats.ts';
 	import {
 		learnGrid,
@@ -38,6 +24,7 @@
 		videoMetadata
 	} from '#lib/animate/frames.ts';
 	import { frameRate, pictureMiddle, stepGrid, type FrameGrid } from '#lib/animate/grid.ts';
+	import { knownFormats } from '#lib/animate/support.ts';
 	import { formatBytes } from '#lib/formats.ts';
 	import CropBox from './CropBox.svelte';
 	import Filmstrip from './Filmstrip.svelte';
@@ -51,12 +38,14 @@
 		file: File;
 		/** What the saved file is named after; a file from disk has no format. */
 		item: AnimationSource;
-		/** Each animation made, to keep for viewing again once the dialog is closed. */
-		onmade?: (animation: Animation, source: AnimationSource) => void;
+		/** Each animation made, to keep for viewing again once the dialog is closed: what is kept. */
+		onmade?: (animation: VideoAnimation, source: AnimationSource) => MadeAnimation | void;
+		/** Joins an animation made here, as kept, with other animated images. */
+		onjoin?: (animation: MadeAnimation) => void;
 		onclose: () => void;
 	}
 
-	let { file, item, onmade, onclose }: Props = $props();
+	let { file, item, onmade, onjoin, onclose }: Props = $props();
 
 	const editor = new AnimationEditor(() => workerEncoder());
 	let dialog: HTMLDialogElement;
@@ -77,6 +66,10 @@
 		sourceGrid && editor.sourceFps ? stepGrid(sourceGrid, editor.sourceFps) : null
 	);
 	let previewing = $state(false);
+	/** The animation last made, as kept once the dialog is closed (null: not kept). */
+	let kept = $state.raw<MadeAnimation | null>(null);
+	/** The segments not being edited, marked fainter on the whole video. */
+	const others = $derived(editor.segments.filter((_, i) => i !== editor.selected));
 	let resultUrl = $state<string | null>(null);
 	/** Whether the browser failed to show the result (most cannot show JPEG XL yet). */
 	let unshowable = $state(false);
@@ -192,16 +185,22 @@
 		video.currentTime = pictures ? pictureMiddle(pictures, at) : at;
 	}
 
+	/** Plays the animation's segments in turn, round and round, as the animation will. */
 	function startPreview() {
 		previewing = true;
-		video.currentTime = editor.range.start;
-		video.play().catch(() => stopPreview());
-		// Loop the range: check every frame, not every timeupdate (four a second).
+		let playing = 0;
+		const play = (index: number) => {
+			playing = index;
+			video.currentTime = editor.segments[index].start;
+			if (video.paused) video.play().catch(() => stopPreview());
+		};
+		play(0);
+		// Check every frame, not every timeupdate (four a second).
 		const loop = () => {
 			if (!previewing) return;
-			if (video.currentTime >= editor.range.end || video.ended) {
-				video.currentTime = editor.range.start;
-				if (video.paused) video.play().catch(() => stopPreview());
+			const segment = editor.segments[playing] ?? editor.segments[0];
+			if (video.currentTime >= segment.end || video.ended) {
+				play((playing + 1) % editor.segments.length);
 			}
 			playhead = video.currentTime;
 			frameRequest = requestAnimationFrame(loop);
@@ -218,13 +217,37 @@
 
 	async function create() {
 		stopPreview();
+		kept = null;
 		const made = await editor.render(videoFrames(video));
-		if (made) onmade?.(made, item);
+		if (made) kept = onmade?.(made, item) ?? null;
 	}
 
 	async function save() {
 		const result = editor.result;
-		if (result) await saveFile(result.blob, animationFileName(item, result.range, result.format));
+		if (result)
+			await saveFile(result.blob, animationFileName(item, result.segments, result.format));
+	}
+
+	/** Shows the segment being edited from its start: in view on the zoomed timeline, too. */
+	function showSegment() {
+		const { start } = editor.range;
+		if (view && editor.media) view = revealTime(view, start, editor.media.duration);
+		show('start', start);
+	}
+
+	function selectSegment(index: number) {
+		editor.select(index);
+		showSegment();
+	}
+
+	function addSegment() {
+		editor.addSegment();
+		showSegment();
+	}
+
+	function removeSegment() {
+		editor.removeSegment(editor.selected);
+		showSegment();
 	}
 </script>
 
@@ -267,6 +290,58 @@
 			</div>
 			{#if editor.media}
 				<div class="timeline">
+					{#if editor.segments.length > 1}
+						{@const number = editor.selected + 1}
+						<div class="segments">
+							<div
+								class="segment-list"
+								role="group"
+								aria-label="Segments, in the order the animation plays them"
+							>
+								{#each editor.segments as segment, i (i)}
+									<button
+										type="button"
+										class="segment"
+										aria-pressed={i === editor.selected}
+										aria-label="Segment {i + 1}: {formatClipTime(segment.start)} to {formatClipTime(
+											segment.end
+										)}"
+										onclick={() => selectSegment(i)}
+										disabled={editor.rendering}
+									>
+										<span class="number">{i + 1}</span>
+										{formatClipTime(segment.start)}–{formatClipTime(segment.end)}
+									</button>
+								{/each}
+							</div>
+							<div class="segment-actions">
+								<button
+									type="button"
+									aria-label="Move segment {number} earlier"
+									onclick={() => editor.moveSegment(editor.selected, -1)}
+									disabled={editor.rendering || editor.selected === 0}
+								>
+									Earlier
+								</button>
+								<button
+									type="button"
+									aria-label="Move segment {number} later"
+									onclick={() => editor.moveSegment(editor.selected, 1)}
+									disabled={editor.rendering || editor.selected === editor.segments.length - 1}
+								>
+									Later
+								</button>
+								<button
+									type="button"
+									aria-label="Remove segment {number}"
+									onclick={removeSegment}
+									disabled={editor.rendering}
+								>
+									Remove
+								</button>
+							</div>
+						</div>
+					{/if}
 					<RangeSlider
 						bind:range={editor.range}
 						bind:view
@@ -279,7 +354,7 @@
 					>
 						<Filmstrip {file} media={editor.media} {view} />
 					</RangeSlider>
-					<ZoomBar bind:view duration={editor.media.duration} range={editor.range} />
+					<ZoomBar bind:view duration={editor.media.duration} range={editor.range} {others} />
 				</div>
 				<p class="readout" aria-live="polite">
 					<span>Start <strong>{formatClipTime(editor.range.start)}</strong></span>
@@ -287,6 +362,11 @@
 					<span>
 						Length <strong>{(editor.range.end - editor.range.start).toFixed(1)} s</strong>
 					</span>
+					{#if editor.segments.length > 1}
+						<span>
+							In all <strong>{(editor.frameCount / editor.fps).toFixed(1)} s</strong>
+						</span>
+					{/if}
 					<span>Crop <strong>{editor.crop.width} × {editor.crop.height}</strong></span>
 					{#if editor.sourceFps}
 						<span>Video <strong>{formatFps(editor.sourceFps)} fps</strong></span>
@@ -308,6 +388,14 @@
 						disabled={editor.rendering}
 					>
 						Reset crop
+					</button>
+					<button
+						type="button"
+						onclick={addSegment}
+						disabled={editor.rendering}
+						title="Another stretch of the video, played after this one"
+					>
+						Add segment
 					</button>
 				</div>
 			{/if}
@@ -379,9 +467,7 @@
 				{:else}
 					<img
 						src={resultUrl}
-						alt="The animated {label}: {formatClipTime(result.range.start)} to {formatClipTime(
-							result.range.end
-						)} of the video"
+						alt="The animated {label}: {stretches(result.segments)} of the video"
 						width={result.width}
 						height={result.height}
 						decoding="async"
@@ -394,7 +480,15 @@
 					)}
 					s · {formatBytes(result.blob.size)}
 				</p>
-				<button type="button" class="primary" onclick={save}>Save {label}</button>
+				<div class="result-actions">
+					<button type="button" class="primary" onclick={save}>Save {label}</button>
+					{#if onjoin && kept}
+						{@const animation = kept}
+						<button type="button" onclick={() => onjoin(animation)}>
+							Join with other animated images…
+						</button>
+					{/if}
+				</div>
 				{#if onmade}
 					<p class="kept">
 						Also kept under Animations on the library page until this tab is reloaded or closed:
@@ -584,6 +678,50 @@
 
 	.view-actions {
 		gap: 0.5rem;
+	}
+
+	/* The segments, in the order they play, and what can be done with the one being edited. */
+	.segments {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+	}
+
+	.segment-list,
+	.segment-actions,
+	.result-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+	}
+
+	.segment {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4rem;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.segment[aria-pressed='true'] {
+		border-color: var(--accent);
+		box-shadow: inset 0 0 0 1px var(--accent);
+	}
+
+	.number {
+		min-width: 1.4em;
+		padding: 0 0.3em;
+		border-radius: 999px;
+		background: var(--surface-2);
+		font-size: 0.8rem;
+		font-weight: 600;
+		text-align: center;
+	}
+
+	.segment[aria-pressed='true'] .number {
+		background: var(--accent);
+		color: var(--accent-text);
 	}
 
 	/* Label over field, as many to a row as fit. */

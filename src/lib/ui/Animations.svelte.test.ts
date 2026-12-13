@@ -1,13 +1,13 @@
 import { flushSync } from 'svelte';
 import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Animation } from '#lib/animate/editor.svelte.ts';
+import type { VideoAnimation } from '#lib/animate/editor.svelte.ts';
 import { AnimationGallery } from '#lib/animate/gallery.svelte.ts';
 import { installDialog } from '../../../tests/helpers/dialog';
 import { installObjectUrls } from '../../../tests/helpers/object-urls';
 import Animations from './Animations.svelte';
 
-function animation(overrides: Partial<Animation> = {}): Animation {
+function animation(overrides: Partial<VideoAnimation> = {}): VideoAnimation {
 	return {
 		format: 'gif',
 		blob: new Blob([new Uint8Array(1000)], { type: 'image/gif' }),
@@ -15,7 +15,8 @@ function animation(overrides: Partial<Animation> = {}): Animation {
 		height: 270,
 		frames: 24,
 		duration: 2,
-		range: { start: 0, end: 2 },
+		fps: 12,
+		segments: [{ start: 0, end: 2 }],
 		...overrides
 	};
 }
@@ -42,7 +43,7 @@ function setup(count = 3) {
 				blob: new Blob([new Uint8Array(3000)], { type: 'image/png' }),
 				width: 240,
 				height: 135,
-				range: { start: 0.5, end: 1.5 },
+				segments: [{ start: 0.5, end: 1.5 }],
 				frames: 10,
 				duration: 1
 			}),
@@ -93,6 +94,43 @@ describe('Animations', () => {
 		// One URL each, the image is the file itself.
 		expect(urls.of(gif.blob)).toHaveLength(1);
 		expect(urls.live.size).toBe(3);
+	});
+
+	it('names every segment of an animation of several, and what a joined one joins', () => {
+		const gallery = new AnimationGallery();
+		const segments = [
+			{ start: 0.5, end: 1 },
+			{ start: 1.5, end: 2 }
+		];
+		const made = gallery.add(animation({ segments }), { title: 'bbf-360' });
+		const { segments: _, ...rest } = animation();
+		gallery.addJoined(rest, [...made.parts, { kind: 'image', name: 'colors.gif' }]);
+		render(Animations, { gallery });
+		const [joined, two] = cards();
+		expect(two).toHaveAccessibleName('GIF of bbf-360, 0:00.5 to 0:01.0 and 0:01.5 to 0:02.0');
+		expect(two).toHaveTextContent('GIF · 0:00.5–0:01.0, 0:01.5–0:02.0');
+		expect(joined).toHaveAccessibleName(
+			'GIF of bbf-360, 0:00.5 to 0:01.0 and 0:01.5 to 0:02.0, then colors.gif'
+		);
+		expect(joined).toHaveTextContent('bbf-360 + colors.gif');
+		expect(joined).toHaveTextContent('GIF · 2 joined');
+	});
+
+	it('offers to join one with other animated images, where joining is possible', async () => {
+		const gallery = new AnimationGallery();
+		const gif = gallery.add(animation(), { title: 'bbf-360' });
+		const onjoin = vi.fn();
+		const { unmount } = render(Animations, { gallery, onjoin });
+		await fireEvent.click(
+			screen.getByRole('button', {
+				name: 'Join GIF of bbf-360, 0:00.0 to 0:02.0 with other animated images'
+			})
+		);
+		expect(onjoin).toHaveBeenCalledWith(gif);
+		unmount();
+		// Where the browser can't read animated images' frames, the page gives no onjoin.
+		render(Animations, { gallery });
+		expect(screen.queryByRole('button', { name: /^Join / })).toBeNull();
 	});
 
 	it('says how many there are, what they hold, and that they last only while the tab is open', () => {

@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { flushSync } from 'svelte';
-	import { formatClipTime } from '#lib/animate/clip.ts';
 	import { FORMATS } from '#lib/animate/formats.ts';
 	import {
+		animationTitle,
+		briefParts,
 		describeAnimation,
 		madeFileName,
 		viewMade,
@@ -19,9 +20,11 @@
 		gallery: AnimationGallery;
 		/** How a file reaches the person (the browser's save dialog, or a download). */
 		save?: (file: Blob, name: string) => Promise<void>;
+		/** Joins one with other animated images; without it, nothing is offered. */
+		onjoin?: (animation: MadeAnimation) => void;
 	}
 
-	let { gallery, save = saveFile }: Props = $props();
+	let { gallery, save = saveFile, onjoin }: Props = $props();
 	/** The animation open in the viewer. */
 	let viewing = $state<string | null>(null);
 	let list = $state<HTMLUListElement>();
@@ -75,12 +78,8 @@
 							<span class="still" aria-hidden="true">{label}</span>
 						</button>
 						<figcaption>
-							<span class="title">{animation.source.title}</span>
-							<span>
-								{label} · {formatClipTime(animation.range.start)}–{formatClipTime(
-									animation.range.end
-								)}
-							</span>
+							<span class="title">{animationTitle(animation)}</span>
+							<span>{label} · {briefParts(animation)}</span>
 							<span>
 								{animation.width} × {animation.height} px · {formatBytes(animation.blob.size)}
 							</span>
@@ -94,6 +93,15 @@
 						>
 							Save
 						</button>
+						{#if onjoin}
+							<button
+								type="button"
+								onclick={() => onjoin(animation)}
+								aria-label="Join {name} with other animated images"
+							>
+								Join
+							</button>
+						{/if}
 						<button type="button" onclick={() => remove(animation)} aria-label="Remove {name}">
 							Remove
 						</button>

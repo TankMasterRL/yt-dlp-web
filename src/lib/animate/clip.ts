@@ -5,7 +5,7 @@
  * Pure, so the editor, the crop handles and the time slider share one set of
  * rules.
  */
-import { exportFileName } from '#lib/storage/present.ts';
+import { MAX_TITLE, exportFileName } from '#lib/storage/present.ts';
 import { FORMATS, type AnimationFormat } from './formats';
 
 /** A region of the video frame, in whole source pixels. */
@@ -117,6 +117,14 @@ export function setRangeEdge(
 		: { start: range.start, end: ms(clamp(time, range.start + span, duration)) };
 }
 
+/** The stretch from the earliest start of `ranges` to their latest end. */
+export function spanOf(ranges: readonly TimeRange[]): TimeRange {
+	return {
+		start: Math.min(...ranges.map((r) => r.start)),
+		end: Math.max(...ranges.map((r) => r.end))
+	};
+}
+
 /** `range` shifted by `delta` seconds, as far as the video allows, its length kept. */
 export function moveRange(range: TimeRange, delta: number, duration: number): TimeRange {
 	const length = range.end - range.start;
@@ -192,10 +200,40 @@ export function frameDelays(count: number, fps: number): number[] {
 	return Array.from({ length: count }, (_, i) => delayAt(i, fps, 100));
 }
 
-/** Up to `max` indices into `count` frames, evenly spread, first and last included. */
+/** Up to `max` indices into `count` frames, evenly spread, first and last included (one: the middle). */
 export function sampleIndices(count: number, max: number): number[] {
 	if (count <= max) return Array.from({ length: count }, (_, i) => i);
+	if (max === 1) return [Math.floor((count - 1) / 2)];
 	return Array.from({ length: max }, (_, i) => Math.round((i * (count - 1)) / (max - 1)));
+}
+
+/**
+ * Up to `max` indices into frames that play in stretches of `lengths` frames,
+ * one after another (an animation's segments, or the images it joins): a
+ * share from each, handed out a frame at a time in turn, so a short stretch
+ * is taken whole before a long one gets more — spread evenly over them all,
+ * a stretch much shorter than the rest got one frame or none, and its colors
+ * went missing from the palette. With more stretches than `max`, one each
+ * from stretches spread across them. Each share is spread over its stretch.
+ */
+export function sampleStretches(lengths: readonly number[], max: number): number[] {
+	const shares = lengths.map(() => 0);
+	let left = Math.min(
+		max,
+		lengths.reduce((sum, length) => sum + length, 0)
+	);
+	while (left > 0) {
+		const open = lengths.flatMap((length, i) => (shares[i] < length ? [i] : []));
+		const turn = open.length > left ? sampleIndices(open.length, left).map((k) => open[k]) : open;
+		for (const i of turn) shares[i]++;
+		left -= turn.length;
+	}
+	let offset = 0;
+	return lengths.flatMap((length, i) => {
+		const from = offset;
+		offset += length;
+		return sampleIndices(length, shares[i]).map((k) => from + k);
+	});
 }
 
 /**
@@ -238,15 +276,37 @@ export function formatClipTime(seconds: number): string {
 	return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
 }
 
+/** 'a', 'a and b', 'a, b and c'. */
+function listed(items: string[]): string {
+	return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
+}
+
+/** The stretches of a video, in words: '0:00.5 to 0:01.0 and 0:01.5 to 0:02.0'. */
+export function stretches(ranges: readonly TimeRange[]): string {
+	return listed(
+		ranges.map(({ start, end }) => `${formatClipTime(start)} to ${formatClipTime(end)}`)
+	);
+}
+
+/** Segments named in a file's name; the rest are counted. */
+const NAMED_SEGMENTS = 3;
+
 /**
  * 'Title (0.5s-1.5s) [formatId].gif' ('Title (0.5s-1.5s).gif' for a video from
- * this device), the range kept even for the longest titles.
+ * this device; 'Title (0.5s-1.0s, 1.5s-2.0s).gif' for one of two segments),
+ * the segments kept even for the longest titles.
  */
 export function animationFileName(
 	item: { title: string; formatId?: string },
-	{ start, end }: TimeRange,
+	segments: readonly TimeRange[],
 	format: AnimationFormat
 ): string {
-	const title = `${item.title.slice(0, 140)} (${start.toFixed(1)}s-${end.toFixed(1)}s)`;
+	const named = segments.slice(0, NAMED_SEGMENTS).map(({ start, end }) => {
+		return `${start.toFixed(1)}s-${end.toFixed(1)}s`;
+	});
+	const more = segments.length - named.length;
+	const stretches = named.join(', ') + (more ? ` + ${more} more` : '');
+	// The title gives way to the segments: a file name keeps MAX_TITLE characters in all.
+	const title = `${item.title.slice(0, MAX_TITLE - stretches.length - 3)} (${stretches})`;
 	return exportFileName({ title, formatId: item.formatId, ext: FORMATS[format].ext });
 }
