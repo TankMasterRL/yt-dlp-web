@@ -11,6 +11,7 @@
  *   that changes nothing adds its time to the one before, unencoded.
  */
 import { delayAt } from './clip';
+import { unsigned } from './field';
 
 /** Compresses one RGBA frame into a still WebP file (the browser's encoder, in the app). */
 export type StillWebpEncoder = (
@@ -44,7 +45,7 @@ const ALPHA_FLAG = 0x10;
 const NO_BLEND = 0x02;
 
 const ascii = (s: string) => [...s].map((c) => c.charCodeAt(0));
-const u24 = (v: number) => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff];
+const u24 = (v: number) => (unsigned(24, v), [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff]);
 
 /** The chunks of `bytes`, or null if one runs past the end (the last one's padding may). */
 function readChunks(bytes: Uint8Array): Chunk[] | null {
@@ -72,7 +73,7 @@ function stillChunks(bytes: Uint8Array): Chunk[] | null {
 function chunkBytes(type: string, data: ArrayLike<number>): Uint8Array<ArrayBuffer> {
 	const out = new Uint8Array(8 + data.length + (data.length % 2));
 	out.set(ascii(type));
-	new DataView(out.buffer).setUint32(4, data.length, true);
+	new DataView(out.buffer).setUint32(4, unsigned(32, data.length), true);
 	out.set(data, 8);
 	return out;
 }
@@ -168,7 +169,7 @@ export class WebpEncoder {
 		const size = 4 + body.reduce((n, c) => n + c.length, 0);
 		const head = new Uint8Array(12);
 		head.set(ascii('RIFF'));
-		new DataView(head.buffer).setUint32(4, size, true);
+		new DataView(head.buffer).setUint32(4, unsigned(32, size), true);
 		head.set(ascii('WEBP'), 8);
 		return [head, ...body];
 	}

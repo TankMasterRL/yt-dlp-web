@@ -139,4 +139,14 @@ describe('WebpEncoder', () => {
 		const encoder = new WebpEncoder({ width: 4, height: 3, fps: 10, encodeStill: fakeStills() });
 		await expect(encoder.addFrame(solid(3, 3, [0, 0, 0, 255]))).rejects.toThrow(/4 × 3/);
 	});
+
+	it('refuses a size its 24-bit fields cannot say, rather than cut it to 24 bits', () => {
+		const encoder = new WebpEncoder({
+			width: 2 ** 24 + 1,
+			height: 1,
+			fps: 10,
+			encodeStill: fakeStills()
+		});
+		expect(() => encoder.finish()).toThrow(RangeError);
+	});
 });

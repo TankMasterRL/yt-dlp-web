@@ -197,4 +197,10 @@ describe('GifEncoder', () => {
 		encoder.finish();
 		expect(() => encoder.addFrame(frame(2, 2, RED), 1)).toThrow(/finished/);
 	});
+
+	it('refuses what its 16-bit fields cannot say, rather than cut it to 16 bits', () => {
+		const palette = buildPalette([frame(1, 1, RED)]);
+		expect(() => new GifEncoder({ width: 65536, height: 1, palette })).toThrow(RangeError);
+		expect(() => new GifEncoder({ width: 1, height: 1, palette, loop: -1 })).toThrow(RangeError);
+	});
 });
