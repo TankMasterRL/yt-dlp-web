@@ -13,6 +13,8 @@
  * - Frame timing is exact: delays are counted in 1/fps of a second.
  */
 
+import { unsigned } from './field';
+
 export interface ApngOptions {
 	width: number;
 	height: number;
@@ -23,6 +25,8 @@ export interface ApngOptions {
 
 /** Image data per IDAT or fdAT chunk: big enough for no overhead, small enough for any reader. */
 const CHUNK_BYTES = 1 << 17;
+/** PNG's four-byte unsigned integers stop at 2³¹ − 1. */
+const PNG_INT_BITS = 31;
 const MAX_DELAY = 0xffff;
 const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const BLEND_SOURCE = 0;
@@ -51,7 +55,7 @@ async function compress(data: Uint8Array): Promise<Uint8Array> {
 function chunk(type: string, data: Uint8Array): Uint8Array<ArrayBuffer> {
 	const out = new Uint8Array(12 + data.length);
 	const view = new DataView(out.buffer);
-	view.setUint32(0, data.length);
+	view.setUint32(0, unsigned(PNG_INT_BITS, data.length));
 	for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
 	out.set(data, 8);
 	view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
@@ -63,6 +67,7 @@ function fields(...values: [bits: 8 | 16 | 32, value: number][]): Uint8Array {
 	const view = new DataView(out.buffer);
 	let at = 0;
 	for (const [bits, value] of values) {
+		unsigned(bits === 32 ? PNG_INT_BITS : bits, value);
 		if (bits === 8) view.setUint8(at, value);
 		else if (bits === 16) view.setUint16(at, value);
 		else view.setUint32(at, value);
@@ -246,7 +251,7 @@ export class ApngEncoder {
 					out.push(chunk('IDAT', piece));
 				} else {
 					const data = new Uint8Array(4 + piece.length);
-					new DataView(data.buffer).setUint32(0, sequence++);
+					new DataView(data.buffer).setUint32(0, unsigned(PNG_INT_BITS, sequence++));
 					data.set(piece, 4);
 					out.push(chunk('fdAT', data));
 				}

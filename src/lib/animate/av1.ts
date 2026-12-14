@@ -21,7 +21,12 @@ const OBU_TEMPORAL_DELIMITER = 2;
 const OBU_TILE_LIST = 8;
 const OBU_PADDING = 15;
 
-/** The OBUs of `data`, in order. One without a size field runs to the end. */
+const PAST_THE_END = 'An AV1 OBU runs past the end of its data';
+
+/**
+ * The OBUs of `data`, in order. One without a size field runs to the end; one whose size runs
+ * past the end throws, for its sample would be cut short.
+ */
 export function readObus(data: Uint8Array): Obu[] {
 	const obus: Obu[] = [];
 	let at = 0;
@@ -33,12 +38,16 @@ export function readObus(data: Uint8Array): Obu[] {
 		let size = data.length - at;
 		if (header & 0b10) {
 			size = 0;
-			for (let shift = 0; ; shift += 7) {
+			for (let i = 0; ; i++) {
+				// leb128() reads at most 8 bytes (AV1 4.10.5).
+				if (i === 8) throw new Error('An AV1 OBU size takes more than 8 bytes');
+				if (at >= data.length) throw new Error(PAST_THE_END);
 				const byte = data[at++];
-				size += (byte & 0x7f) * 2 ** shift;
+				size += (byte & 0x7f) * 2 ** (7 * i);
 				if (!(byte & 0x80)) break;
 			}
 		}
+		if (size < 0 || at + size > data.length) throw new Error(PAST_THE_END);
 		obus.push({ type, start, end: at + size, size, payload: at });
 		at += size;
 	}
@@ -71,6 +80,11 @@ export interface SequenceHeader {
 	fullRange: boolean;
 }
 
+/**
+ * Reads a sequence header's bits. It reads a few thousand at most (uvlc is bounded), and
+ * divides positions rather than shift them as read.ts does: `>>` and `&` cut a number to
+ * 32 bits, which a position counted in bits outgrows past 256 MiB.
+ */
 class BitReader {
 	#at = 0;
 	constructor(readonly bytes: Uint8Array) {}
@@ -79,9 +93,9 @@ class BitReader {
 	f(n: number): number {
 		let v = 0;
 		for (let i = 0; i < n; i++) {
-			const byte = this.bytes[this.#at >> 3];
+			const byte = this.bytes[Math.floor(this.#at / 8)];
 			if (byte === undefined) throw new Error('the AV1 sequence header ends early');
-			v = v * 2 + ((byte >> (7 - (this.#at & 7))) & 1);
+			v = v * 2 + ((byte >> (7 - (this.#at % 8))) & 1);
 			this.#at++;
 		}
 		return v;
@@ -91,10 +105,15 @@ class BitReader {
 		return this.f(1) === 1;
 	}
 
+	/**
+	 * uvlc() as dav1d reads it: 32 leading zeros say 2³² − 1, and end it. The spec's loop
+	 * reads zeros on to the next 1, however many there are, and would walk a payload of
+	 * zeros bit by bit to its end.
+	 */
 	uvlc(): number {
 		let zeros = 0;
-		while (!this.flag()) zeros++;
-		return zeros >= 32 ? 2 ** 32 - 1 : this.f(zeros) + 2 ** zeros - 1;
+		while (zeros < 32 && !this.flag()) zeros++;
+		return zeros === 32 ? 2 ** 32 - 1 : this.f(zeros) + 2 ** zeros - 1;
 	}
 }
 
@@ -121,7 +140,9 @@ export function parseSequenceHeader(obu: Uint8Array): SequenceHeader {
 			// timing_info
 			r.f(32);
 			r.f(32);
-			if (r.flag()) r.uvlc();
+			if (r.flag() && r.uvlc() === 2 ** 32 - 1) {
+				throw new Error('num_ticks_per_picture_minus_1 is 2³² − 1, which dav1d refuses');
+			}
 			decoderModel = r.flag();
 			if (decoderModel) {
 				bufferDelayLength = r.f(5) + 1;

@@ -19,6 +19,7 @@ import {
 	readObus,
 	stripForIsobmff
 } from './av1';
+import { unsigned } from './field';
 import { I420_CICP, I420_COLOR_SPACE, rgbaToI420, type Cicp, type I420Frame } from './yuv';
 
 export interface Av1Chunk {
@@ -51,12 +52,13 @@ export interface AvifOptions {
 
 const ascii = (s: string) => [...s].map((c) => c.charCodeAt(0));
 
-/** Big-endian fields. */
+/** Big-endian fields: a value one cannot say throws (see `unsigned`). */
 function fields(...values: [bits: 8 | 16 | 32 | 64, value: number | bigint][]): Uint8Array {
 	const out = new Uint8Array(values.reduce((n, [bits]) => n + bits / 8, 0));
 	const view = new DataView(out.buffer);
 	let at = 0;
 	for (const [bits, value] of values) {
+		unsigned(bits, value);
 		if (bits === 8) view.setUint8(at, Number(value));
 		else if (bits === 16) view.setUint16(at, Number(value));
 		else if (bits === 32) view.setUint32(at, Number(value));
@@ -69,7 +71,7 @@ function fields(...values: [bits: 8 | 16 | 32 | 64, value: number | bigint][]): 
 type Part = Uint8Array | number[];
 
 function box(type: string, ...parts: Part[]): Uint8Array<ArrayBuffer> {
-	const size = 8 + parts.reduce((n, p) => n + p.length, 0);
+	const size = unsigned(32, 8 + parts.reduce((n, p) => n + p.length, 0));
 	const out = new Uint8Array(size);
 	new DataView(out.buffer).setUint32(0, size);
 	out.set(ascii(type), 4);
@@ -316,7 +318,7 @@ export function muxAvif(
 	const [meta, moov] = layout(mdatAt);
 	const payload = samples.reduce((n, s) => n + s.data.length, 0);
 	const mdat = new Uint8Array(8);
-	new DataView(mdat.buffer).setUint32(0, 8 + payload);
+	new DataView(mdat.buffer).setUint32(0, unsigned(32, 8 + payload));
 	mdat.set(ascii('mdat'), 4);
 	return [ftyp, meta, moov, mdat, ...samples.map((s) => s.data as Uint8Array<ArrayBuffer>)];
 }

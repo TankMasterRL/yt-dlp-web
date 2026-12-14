@@ -127,4 +127,11 @@ describe('ApngEncoder', () => {
 		const encoder = new ApngEncoder({ width: 2, height: 2, fps: 10 });
 		await expect(encoder.addFrame(frame(3, 2, [0, 0, 0]))).rejects.toThrow(/2 × 2/);
 	});
+
+	it('refuses what its fields cannot say, rather than cut it to their bits', async () => {
+		// fcTL's delay is a fraction of two 16-bit numbers: frames over the fps.
+		const encoder = new ApngEncoder({ width: 1, height: 1, fps: 65536 });
+		await encoder.addFrame(frame(1, 1, [0, 0, 0]));
+		await expect(encoder.finish()).rejects.toThrow(RangeError);
+	});
 });

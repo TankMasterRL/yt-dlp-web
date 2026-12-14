@@ -10,6 +10,7 @@
  * - LZW with variable code sizes up to 12 bits, clearing the table when full,
  *   packed into 255-byte sub-blocks — the GIF89a specification, section 22.
  */
+import { unsigned } from './field';
 import { PaletteMapper, type Palette } from './quantize';
 
 export interface GifOptions {
@@ -39,6 +40,7 @@ class ByteWriter {
 	}
 
 	u16(value: number): void {
+		unsigned(16, value);
 		this.byte(value & 0xff);
 		this.byte(value >> 8);
 	}

@@ -6,11 +6,12 @@ import { av1Config } from './av1';
 import {
 	AvifEncoder,
 	av1Encoding,
+	muxAvif,
 	type Av1EncodeOptions,
 	type Av1Encoder,
 	type Av1Output
 } from './avif';
-import { rgbaToI420, type I420Frame } from './yuv';
+import { I420_CICP, rgbaToI420, type I420Frame } from './yuv';
 
 /**
  * A 64×36 stream's sequence header as Chromium writes it for the app's
@@ -202,6 +203,21 @@ describe('AvifEncoder', () => {
 		const encoder = new AvifEncoder({ width: 64, height: 36, fps: 10, encoder: noHeader });
 		await encoder.addFrame(pixels(64, 36));
 		await expect(encoder.finish()).rejects.toThrow(/sequence header/);
+	});
+
+	it('refuses what its fields cannot say, rather than cut it to their bits', async () => {
+		// The sample entry's width is 16 bits.
+		const wide = new AvifEncoder({ width: 65536, height: 2, fps: 10, encoder: fakeAv1() });
+		await wide.addFrame(pixels(65536, 2));
+		await expect(wide.finish()).rejects.toThrow(RangeError);
+		// mdat's size is 32 bits: 8 + 2 × 2³¹ bytes of samples is past it. Only their
+		// lengths are read, so these samples need not hold the bytes they say.
+		const key = { data: Uint8Array.from([...SEQUENCE_HEADER, ...frameObu(0)]), sync: true };
+		const huge = { data: { length: 2 ** 31 } as Uint8Array, sync: false };
+		const samples = [key, huge, huge].map((s) => ({ ...s, duration: 1 }));
+		const size = { width: 64, height: 36, timescale: 10 };
+		expect(() => muxAvif(size, samples.slice(0, 2), I420_CICP)).not.toThrow();
+		expect(() => muxAvif(size, samples, I420_CICP)).toThrow(RangeError);
 	});
 });
 

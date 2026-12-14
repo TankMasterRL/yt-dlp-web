@@ -12,13 +12,30 @@ export interface SequenceHeaderColour {
 	fullRange?: boolean;
 }
 
+export interface SequenceHeaderOptions extends SequenceHeaderColour {
+	/**
+	 * num_ticks_per_picture_minus_1, as uvlc (0 by default). 'max' writes the 32
+	 * leading zeros by which dav1d reads (1 << 32) − 1 (and refuses the header), and
+	 * nothing after them: the next field follows.
+	 */
+	ticksPerPictureMinus1?: number | 'max';
+}
+
 export function sequenceHeaderObu({
 	colorDescription = { primaries: 1, transfer: 13, matrix: 1 },
-	fullRange = true
-}: SequenceHeaderColour = {}): Uint8Array {
+	fullRange = true,
+	ticksPerPictureMinus1 = 0
+}: SequenceHeaderOptions = {}): Uint8Array {
 	const bits: number[] = [];
 	const put = (n: number, v: number) => {
 		for (let i = n - 1; i >= 0; i--) bits.push((v / 2 ** i) & 1);
+	};
+	const uvlc = (v: number | 'max') => {
+		if (v === 'max') return put(32, 0);
+		const zeros = Math.floor(Math.log2(v + 1));
+		put(zeros, 0);
+		put(1, 1);
+		put(zeros, v + 1 - 2 ** zeros);
 	};
 	put(3, 0); // seq_profile
 	put(1, 0); // still_picture
@@ -27,7 +44,7 @@ export function sequenceHeaderObu({
 	put(32, 1); // num_units_in_display_tick
 	put(32, 30); // time_scale
 	put(1, 1); // equal_picture_interval
-	put(1, 1); // num_ticks_per_picture_minus_1 = 0, as uvlc: a single 1
+	uvlc(ticksPerPictureMinus1); // num_ticks_per_picture_minus_1
 	put(1, 0); // decoder_model_info_present_flag
 	put(1, 0); // initial_display_delay_present_flag
 	put(5, 0); // operating_points_cnt_minus_1

@@ -318,19 +318,28 @@ function primaryItemSize(
 	const ipco = find(b, meta, 'iprp', 'ipco');
 	const ipma = find(b, meta, 'iprp', 'ipma');
 	if (!pitm || !ipco || !ipma) return null;
-	const primary = b[pitm.start] === 0 ? v.getUint16(pitm.start + 4) : v.getUint32(pitm.start + 4);
+	// Every field inside its box: a box that ends first was cut short, and says
+	// nothing (decoders refuse it too). Past it is another box, or no file at all.
+	const fits = (box: Box, at: number, n: number) => at + n <= box.end;
+	const itemId = (version: number, at: number) => (version < 1 ? v.getUint16(at) : v.getUint32(at));
+	const idBytes = (version: number) => (version < 1 ? 2 : 4);
+	if (!fits(pitm, pitm.start, 4 + idBytes(b[pitm.start]))) return null;
+	const primary = itemId(b[pitm.start], pitm.start + 4);
 	const properties = boxes(b, ipco.start, ipco.end);
 	// ipma: per item, the 1-based indices of its properties, in the order they apply.
+	if (!fits(ipma, ipma.start, 8)) return null;
 	const [version, flags] = [b[ipma.start], b[ipma.start + 3]];
+	const indexBytes = flags & 1 ? 2 : 1;
 	const indices: number[] = [];
 	let at = ipma.start + 8;
-	for (let i = 0, n = v.getUint32(ipma.start + 4); i < n && at < ipma.end; i++) {
-		const item = version < 1 ? v.getUint16(at) : v.getUint32(at);
-		at += version < 1 ? 2 : 4;
+	for (let i = 0, n = v.getUint32(ipma.start + 4); i < n; i++) {
+		if (!fits(ipma, at, idBytes(version) + 1)) return null;
+		const item = itemId(version, at);
+		at += idBytes(version);
 		const count = b[at++];
-		for (let j = 0; j < count; j++) {
-			const index = flags & 1 ? v.getUint16(at) & 0x7fff : b[at] & 0x7f;
-			at += flags & 1 ? 2 : 1;
+		if (!fits(ipma, at, count * indexBytes)) return null;
+		for (let j = 0; j < count; j++, at += indexBytes) {
+			const index = indexBytes === 2 ? v.getUint16(at) & 0x7fff : b[at] & 0x7f;
 			if (item === primary) indices.push(index);
 		}
 	}
@@ -353,7 +362,11 @@ function primaryItemSize(
 /** Thrown where a bit reader runs out of bytes, or meets what this reader does not follow. */
 class Unreadable extends Error {}
 
-/** Reads a JPEG XL codestream's bits, least significant first. */
+/**
+ * Reads a JPEG XL codestream's bits, least significant first. Positions are
+ * counted in bits, so past 256 MiB they outgrow 31 bits: they are divided,
+ * never shifted (`>>` and `&` cut a number to 32 bits).
+ */
 class Bits {
 	#at = 0;
 	constructor(readonly bytes: Uint8Array) {}
@@ -369,9 +382,9 @@ class Bits {
 	read(n: number): number {
 		let value = 0;
 		for (let i = 0; i < n; i++, this.#at++) {
-			const byte = this.bytes[this.#at >> 3];
+			const byte = this.bytes[Math.floor(this.#at / 8)];
 			if (byte === undefined) throw new Unreadable('the codestream ends here');
-			value += ((byte >> (this.#at & 7)) & 1) * 2 ** i;
+			value += ((byte >> (this.#at % 8)) & 1) * 2 ** i;
 		}
 		return value;
 	}
@@ -413,7 +426,7 @@ class Bits {
 	}
 
 	zeroPadToByte(): void {
-		this.skip((8 - (this.#at & 7)) & 7);
+		this.skip((8 - (this.#at % 8)) % 8);
 	}
 
 	/** An extensions bundle: which are there, then each one's bits, skipped. */
