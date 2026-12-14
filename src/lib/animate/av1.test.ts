@@ -75,6 +75,23 @@ describe('AV1 OBUs', () => {
 		});
 	});
 
+	it('reads the ticks per picture as uvlc, of any length', () => {
+		const header = parseSequenceHeader(sequenceHeaderObu());
+		expect(parseSequenceHeader(sequenceHeaderObu({ ticksPerPictureMinus1: 6 }))).toEqual(header);
+		expect(parseSequenceHeader(sequenceHeaderObu({ ticksPerPictureMinus1: 2 ** 32 - 2 }))).toEqual(
+			header
+		);
+	});
+
+	it('refuses 2³² − 1 ticks per picture as dav1d does, after 32 leading zeros and no more', () => {
+		const max = sequenceHeaderObu({ ticksPerPictureMinus1: 'max' });
+		expect(() => parseSequenceHeader(max)).toThrow(/dav1d refuses/);
+		// Its timing info and 32 zeros, then zeros to the end: read on to the next 1,
+		// the header would end first.
+		const zeros = Uint8Array.from([max[0], 113, ...max.subarray(2, 15), ...Array(100).fill(0)]);
+		expect(() => parseSequenceHeader(zeros)).toThrow(/dav1d refuses/);
+	});
+
 	it('reads a colour config with no colour description: unspecified, and the range bit', () => {
 		expect(
 			parseSequenceHeader(sequenceHeaderObu({ colorDescription: null, fullRange: false }))
