@@ -46,23 +46,27 @@ const NO_BLEND = 0x02;
 const ascii = (s: string) => [...s].map((c) => c.charCodeAt(0));
 const u24 = (v: number) => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff];
 
-function readChunks(bytes: Uint8Array): Chunk[] {
+/** The chunks of `bytes`, or null if one runs past the end (the last one's padding may). */
+function readChunks(bytes: Uint8Array): Chunk[] | null {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const chunks: Chunk[] = [];
-	for (let at = 0; at + 8 <= bytes.length;) {
+	for (let at = 0; at < bytes.length;) {
+		if (at + 8 > bytes.length) return null;
 		const type = String.fromCharCode(...bytes.subarray(at, at + 4));
 		const size = view.getUint32(at + 4, true);
+		if (at + 8 + size > bytes.length) return null;
 		chunks.push({ type, data: bytes.subarray(at + 8, at + 8 + size) });
 		at += 8 + size + (size % 2);
 	}
 	return chunks;
 }
 
-/** The chunks of a still WebP file, or null if it is not one. */
+/** The chunks of a still WebP file, or null if it is not one or ends before its RIFF size. */
 function stillChunks(bytes: Uint8Array): Chunk[] | null {
 	const tag = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4));
 	if (bytes.length < 12 || tag(0) !== 'RIFF' || tag(8) !== 'WEBP') return null;
-	return readChunks(bytes.subarray(12));
+	const end = 8 + new DataView(bytes.buffer, bytes.byteOffset).getUint32(4, true);
+	return end <= bytes.length ? readChunks(bytes.subarray(12, end)) : null;
 }
 
 function chunkBytes(type: string, data: ArrayLike<number>): Uint8Array<ArrayBuffer> {

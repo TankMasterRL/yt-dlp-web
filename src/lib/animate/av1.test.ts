@@ -16,12 +16,13 @@ function obu(type: number, payload: number[]): number[] {
 
 describe('AV1 OBUs', () => {
 	it('splits a temporal unit into its OBUs', () => {
-		const obus = readObus(CHROMIUM_KEY);
-		expect(obus.slice(0, 2).map((o) => [o.type, o.size])).toEqual([
+		// The frame OBU says it holds 29 bytes; 6 are kept here.
+		const unit = Uint8Array.from([...CHROMIUM_KEY, ...Array(23).fill(0)]);
+		expect(readObus(unit).map((o) => [o.type, o.size])).toEqual([
 			[2, 0],
-			[1, 12]
+			[1, 12],
+			[6, 29]
 		]);
-		expect(obus[2].type).toBe(6); // OBU_FRAME, cut short here
 	});
 
 	it('drops temporal delimiters and padding, as samples in MP4 and AVIF must', () => {
@@ -32,6 +33,19 @@ describe('AV1 OBUs', () => {
 			...obu(6, [9])
 		]);
 		expect([...stripForIsobmff(unit)]).toEqual([...obu(1, [7, 7]), ...obu(6, [9])]);
+	});
+
+	it('refuses OBUs that run past their bytes, rather than copy what is not there', () => {
+		// A frame OBU that says it holds 100 bytes, and holds 3.
+		const cut = Uint8Array.from([...obu(1, [7, 7]), (6 << 3) | 0b10, 100, 1, 2, 3]);
+		expect(() => stripForIsobmff(cut)).toThrow('An AV1 OBU runs past the end of its data');
+		expect(() => readObus(CHROMIUM_KEY)).toThrow('An AV1 OBU runs past the end of its data');
+		expect(() => parseSequenceHeader(SEQUENCE_HEADER.subarray(0, 10))).toThrow(
+			'An AV1 OBU runs past the end of its data'
+		);
+		// A size field longer than leb128's eight bytes.
+		const long = Uint8Array.from([(6 << 3) | 0b10, ...Array(8).fill(0x80), 1, 0]);
+		expect(() => readObus(long)).toThrow('An AV1 OBU size takes more than 8 bytes');
 	});
 
 	it('reads a real sequence header: profile, level, tier and colour format', () => {

@@ -21,7 +21,12 @@ const OBU_TEMPORAL_DELIMITER = 2;
 const OBU_TILE_LIST = 8;
 const OBU_PADDING = 15;
 
-/** The OBUs of `data`, in order. One without a size field runs to the end. */
+const PAST_THE_END = 'An AV1 OBU runs past the end of its data';
+
+/**
+ * The OBUs of `data`, in order. One without a size field runs to the end; one whose size runs
+ * past the end throws, for its sample would be cut short.
+ */
 export function readObus(data: Uint8Array): Obu[] {
 	const obus: Obu[] = [];
 	let at = 0;
@@ -33,12 +38,16 @@ export function readObus(data: Uint8Array): Obu[] {
 		let size = data.length - at;
 		if (header & 0b10) {
 			size = 0;
-			for (let shift = 0; ; shift += 7) {
+			for (let i = 0; ; i++) {
+				// leb128() reads at most 8 bytes (AV1 4.10.5).
+				if (i === 8) throw new Error('An AV1 OBU size takes more than 8 bytes');
+				if (at >= data.length) throw new Error(PAST_THE_END);
 				const byte = data[at++];
-				size += (byte & 0x7f) * 2 ** shift;
+				size += (byte & 0x7f) * 2 ** (7 * i);
 				if (!(byte & 0x80)) break;
 			}
 		}
+		if (size < 0 || at + size > data.length) throw new Error(PAST_THE_END);
 		obus.push({ type, start, end: at + size, size, payload: at });
 		at += size;
 	}

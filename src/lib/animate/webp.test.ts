@@ -127,6 +127,14 @@ describe('WebpEncoder', () => {
 		);
 	});
 
+	it('says so when a still the browser made ends inside a chunk', async () => {
+		const cut: StillWebpEncoder = async () => riff(chunk('VP8 ', [1, 2, 3, 4])).subarray(0, -2);
+		const encoder = new WebpEncoder({ width: 4, height: 3, fps: 10, encodeStill: cut });
+		await expect(encoder.addFrame(solid(4, 3, [0, 0, 0, 255]))).rejects.toThrow(
+			/did not make a WebP/
+		);
+	});
+
 	it('refuses frames of the wrong size', async () => {
 		const encoder = new WebpEncoder({ width: 4, height: 3, fps: 10, encodeStill: fakeStills() });
 		await expect(encoder.addFrame(solid(3, 3, [0, 0, 0, 255]))).rejects.toThrow(/4 × 3/);
