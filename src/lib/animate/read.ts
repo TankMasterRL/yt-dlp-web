@@ -362,7 +362,11 @@ function primaryItemSize(
 /** Thrown where a bit reader runs out of bytes, or meets what this reader does not follow. */
 class Unreadable extends Error {}
 
-/** Reads a JPEG XL codestream's bits, least significant first. */
+/**
+ * Reads a JPEG XL codestream's bits, least significant first. Positions are
+ * counted in bits, so past 256 MiB they outgrow 31 bits: they are divided,
+ * never shifted (`>>` and `&` cut a number to 32 bits).
+ */
 class Bits {
 	#at = 0;
 	constructor(readonly bytes: Uint8Array) {}
@@ -378,9 +382,9 @@ class Bits {
 	read(n: number): number {
 		let value = 0;
 		for (let i = 0; i < n; i++, this.#at++) {
-			const byte = this.bytes[this.#at >> 3];
+			const byte = this.bytes[Math.floor(this.#at / 8)];
 			if (byte === undefined) throw new Unreadable('the codestream ends here');
-			value += ((byte >> (this.#at & 7)) & 1) * 2 ** i;
+			value += ((byte >> (this.#at % 8)) & 1) * 2 ** i;
 		}
 		return value;
 	}
@@ -422,7 +426,7 @@ class Bits {
 	}
 
 	zeroPadToByte(): void {
-		this.skip((8 - (this.#at & 7)) & 7);
+		this.skip((8 - (this.#at % 8)) % 8);
 	}
 
 	/** An extensions bundle: which are there, then each one's bits, skipped. */

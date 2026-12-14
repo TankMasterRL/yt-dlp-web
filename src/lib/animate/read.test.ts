@@ -673,6 +673,37 @@ describe('readImage', () => {
 			});
 		});
 
+		it('walks on past 256 MiB, where a bit position no longer fits in 31 bits', () => {
+			const w = header((w) => {
+				animation(w);
+				rest(w);
+			});
+			w.pad();
+			// 1: regular, modular off, one pass, no crop, replacing; 5 ticks, not last.
+			w.bool(false).put(2, 0).bool(false).put(2, 0).bool(false).u32(0).u32(0).bool(false);
+			w.u32(0).u32(2, 8, 5).bool(false).put(2, 0).u32(0).bool(true).u32(0);
+			// One section of 256 MiB.
+			const size = 2 ** 28;
+			w.bool(false)
+				.pad()
+				.u32(3, 30, size - 4211712)
+				.pad();
+			// 2: all default, the last, with an empty section.
+			const last = new Bits().bool(true).bool(false).pad().u32(0, 10, 0).bytes();
+			const head = w.bytes();
+			const file = new Uint8Array(head.length + size + last.length);
+			file.set(head);
+			file.set(last, head.length + size);
+			expect(readImage(file)).toEqual({
+				format: 'jxl',
+				animated: true,
+				width: 40,
+				height: 24,
+				frames: 2,
+				duration: 0.5
+			});
+		});
+
 		it('counts no frames past an ICC profile or a preview: what comes first is not walked', () => {
 			const icc = header((w) => {
 				animation(w);
