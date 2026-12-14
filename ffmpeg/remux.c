@@ -314,17 +314,23 @@ static int needs_first_frame(const AVStream *st)
            (par->codec_id == AV_CODEC_ID_VP9 && par->format == AV_PIX_FMT_NONE);
 }
 
+/* Counted in bits, 64 of them: a packet of 256 MiB holds 2^31 bits. */
 typedef struct BitReader {
     const uint8_t *data;
-    int size, pos; /* pos in bits; past the end reads zeros */
+    int64_t bits, pos; /* past the end reads zeros */
 } BitReader;
+
+static BitReader bit_reader(const uint8_t *data, int size)
+{
+    return (BitReader){ data, size * INT64_C(8), 0 };
+}
 
 static unsigned read_bits(BitReader *b, int n)
 {
     unsigned value = 0;
     for (; n > 0; n--, b->pos++)
         value = value << 1 |
-                (b->pos < b->size * 8 && b->data[b->pos >> 3] >> (7 - (b->pos & 7)) & 1);
+                (b->pos < b->bits && b->data[b->pos >> 3] >> (7 - (b->pos & 7)) & 1);
     return value;
 }
 
@@ -334,7 +340,7 @@ static void read_adts_header(AVCodecParameters *par, const uint8_t *data, int si
     static const int rates[] = {
         96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
     };
-    BitReader b = { data, size };
+    BitReader b = bit_reader(data, size);
     int rate, channels;
 
     /* The syncword; then the MPEG version (either), the layer (0) and whether
@@ -371,7 +377,7 @@ static void read_vp9_header(AVCodecParameters *par, const uint8_t *data, int siz
         { { AV_PIX_FMT_YUV444P10, AV_PIX_FMT_YUV422P10 }, { AV_PIX_FMT_YUV440P10, AV_PIX_FMT_YUV420P10 } },
         { { AV_PIX_FMT_YUV444P12, AV_PIX_FMT_YUV422P12 }, { AV_PIX_FMT_YUV440P12, AV_PIX_FMT_YUV420P12 } },
     };
-    BitReader b = { data, size };
+    BitReader b = bit_reader(data, size);
     enum AVPixelFormat format;
     enum AVColorRange range;
     int profile, depth = 0, space;
@@ -406,7 +412,7 @@ static void read_vp9_header(AVCodecParameters *par, const uint8_t *data, int siz
         }
         format = yuv[depth][ss_v][ss_h];
     }
-    if (b.pos > size * 8)
+    if (b.pos > b.bits)
         return;
     par->format = format;
     if (par->profile == AV_PROFILE_UNKNOWN)
