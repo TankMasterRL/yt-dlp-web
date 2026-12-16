@@ -7,9 +7,10 @@ import ZoomBar from './ZoomBar.svelte';
 function setup(
 	view: TimeRange | null = null,
 	range: TimeRange = { start: 2, end: 5 },
-	duration = 10
+	duration = 10,
+	others: TimeRange[] = []
 ) {
-	const props = $state({ view, range, duration });
+	const props = $state({ view, range, duration, others });
 	render(ZoomBar, {
 		get view() {
 			return props.view;
@@ -22,6 +23,9 @@ function setup(
 		},
 		get duration() {
 			return props.duration;
+		},
+		get others() {
+			return props.others;
 		}
 	});
 	const bar = screen.getByRole('group', { name: 'Timeline zoom' });
@@ -50,13 +54,33 @@ describe('ZoomBar', () => {
 
 	it('marks where the time range is in the whole video', () => {
 		const { props, bar } = setup({ start: 4, end: 6 });
-		const band = bar.querySelector<HTMLElement>('.band')!;
+		const band = bar.querySelector<HTMLElement>('.band:not(.other)')!;
 		expect(band.style.left).toBe('20%');
 		expect(band.style.width).toBe('30%');
 		props.range = { start: 7, end: 8 };
 		flushSync();
 		expect(band.style.left).toBe('70%');
 		expect(band.style.width).toBe('10%');
+	});
+
+	it("marks the animation's other segments too, apart from the one being edited", () => {
+		const { props, bar } = setup(null, { start: 2, end: 5 }, 10, [{ start: 6, end: 7 }]);
+		const marks = () =>
+			[...bar.querySelectorAll<HTMLElement>('.band.other')].map((b) => [
+				b.style.left,
+				b.style.width
+			]);
+		expect(marks()).toEqual([['60%', '10%']]);
+		props.others = [
+			{ start: 0, end: 1 },
+			{ start: 8, end: 10 }
+		];
+		flushSync();
+		expect(marks()).toEqual([
+			['0%', '10%'],
+			['80%', '20%']
+		]);
+		expect(bar.querySelectorAll('.band:not(.other)')).toHaveLength(1);
 	});
 
 	it('zooms in by dragging an end, never closer than MIN_VIEW to the other', async () => {

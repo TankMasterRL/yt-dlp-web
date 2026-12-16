@@ -1,38 +1,12 @@
 // @vitest-environment node
 // Node's Blob, which reads back its bytes; nothing here touches the DOM.
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { decodeGif } from '../../../tests/helpers/gif';
 import { decodeJxl } from '../../../tests/helpers/jxl';
 import { MAX_FRAMES, type Rect, type Size } from './clip';
-import { AnimationEditor, type AnimationEncoder } from './editor.svelte';
-import { ENCODERS, type FrameEncoder } from './encoder';
+import { inThreadEncoder } from '../../../tests/helpers/encoders';
+import { AnimationEditor } from './editor.svelte';
 import type { FrameSource } from './frames';
-
-/** The worker's real encoders, in this thread, recording what they were asked. */
-function inThreadEncoder() {
-	let encoder: FrameEncoder | null = null;
-	const calls: string[] = [];
-	const spy: AnimationEncoder & { calls: string[] } = {
-		calls,
-		async begin(options, samples) {
-			const { format, width, height, fps, quality } = options;
-			calls.push(
-				`begin ${format} ${width}x${height} ${fps} fps q${quality} from ${samples.length}`
-			);
-			encoder = await ENCODERS[format](options, samples);
-		},
-		async frame(pixels) {
-			calls.push('frame');
-			await encoder!.add(pixels);
-		},
-		async finish() {
-			calls.push('finish');
-			return encoder!.finish();
-		},
-		close: vi.fn(() => void calls.push('close'))
-	};
-	return spy;
-}
 
 /** Frames whose red says when they were taken (tenths of a second) and green where. */
 function fakeSource(options: { fail?: Error; hold?: Promise<void> } = {}) {
@@ -178,7 +152,12 @@ describe('AnimationEditor', () => {
 		editor.range = { start: 0, end: 0.5 };
 		editor.fps = 10;
 		const made = await editor.render(fakeSource());
-		expect(made).toMatchObject({ format: 'gif', frames: 5, range: { start: 0, end: 0.5 } });
+		expect(made).toMatchObject({
+			format: 'gif',
+			frames: 5,
+			fps: 10,
+			segments: [{ start: 0, end: 0.5 }]
+		});
 		expect(made!.blob).toBe(editor.result!.blob);
 
 		editor.format = 'apng';
@@ -294,9 +273,179 @@ describe('AnimationEditor', () => {
 	it('starts afresh for another video', () => {
 		const { editor } = setup();
 		editor.range = { start: 3, end: 4 };
+		editor.addSegment();
 		editor.crop = { x: 1, y: 1, width: 20, height: 20 };
 		editor.setMedia({ width: 320, height: 240, duration: 3 });
+		expect(editor.segments).toEqual([{ start: 0, end: 3 }]);
+		expect(editor.selected).toBe(0);
 		expect(editor.range).toEqual({ start: 0, end: 3 });
 		expect(editor.crop).toEqual({ x: 0, y: 0, width: 320, height: 240 });
+	});
+});
+
+describe('AnimationEditor segments', () => {
+	it('starts with one, the range being edited', () => {
+		const { editor } = setup();
+		expect(editor.segments).toEqual([{ start: 0, end: 5 }]);
+		expect(editor.selected).toBe(0);
+		editor.range = { start: 1, end: 2 };
+		expect(editor.segments).toEqual([{ start: 1, end: 2 }]);
+	});
+
+	it('adds one after the one being edited, as long, from where it ends, and edits it', () => {
+		const { editor } = setup();
+		editor.range = { start: 1, end: 2.5 };
+		editor.addSegment();
+		expect(editor.segments).toEqual([
+			{ start: 1, end: 2.5 },
+			{ start: 2.5, end: 4 }
+		]);
+		expect(editor.selected).toBe(1);
+		editor.range = { start: 6, end: 7 };
+		expect(editor.segments).toEqual([
+			{ start: 1, end: 2.5 },
+			{ start: 6, end: 7 }
+		]);
+
+		// Between the two, when the first is chosen again.
+		editor.select(0);
+		expect(editor.range).toEqual({ start: 1, end: 2.5 });
+		editor.addSegment();
+		expect(editor.segments).toEqual([
+			{ start: 1, end: 2.5 },
+			{ start: 2.5, end: 4 },
+			{ start: 6, end: 7 }
+		]);
+		expect(editor.selected).toBe(1);
+	});
+
+	it('keeps a new one inside the video: at its end, as long as the one before', () => {
+		const { editor } = setup();
+		editor.range = { start: 10, end: 12 };
+		editor.addSegment();
+		expect(editor.segments[1]).toEqual({ start: 10, end: 12 });
+	});
+
+	it('removes one, never the last one left, and edits the one in its place', () => {
+		const { editor } = setup();
+		editor.range = { start: 0, end: 1 };
+		editor.addSegment();
+		editor.addSegment();
+		expect(editor.segments).toHaveLength(3);
+		editor.select(1);
+		editor.removeSegment(1);
+		expect(editor.segments).toEqual([
+			{ start: 0, end: 1 },
+			{ start: 2, end: 3 }
+		]);
+		expect(editor.range).toEqual({ start: 2, end: 3 });
+		// The last one going: the one before is edited.
+		editor.removeSegment(1);
+		expect(editor.segments).toEqual([{ start: 0, end: 1 }]);
+		expect(editor.selected).toBe(0);
+		editor.removeSegment(0);
+		expect(editor.segments).toEqual([{ start: 0, end: 1 }]);
+	});
+
+	it('removing one before the one being edited keeps editing it', () => {
+		const { editor } = setup();
+		editor.range = { start: 0, end: 1 };
+		editor.addSegment();
+		editor.addSegment();
+		editor.removeSegment(0);
+		expect(editor.selected).toBe(1);
+		expect(editor.range).toEqual({ start: 2, end: 3 });
+	});
+
+	it('moves one earlier or later, the one being edited still edited', () => {
+		const { editor } = setup();
+		editor.range = { start: 0, end: 1 };
+		editor.addSegment();
+		editor.addSegment();
+		editor.moveSegment(2, -1);
+		expect(editor.segments).toEqual([
+			{ start: 0, end: 1 },
+			{ start: 2, end: 3 },
+			{ start: 1, end: 2 }
+		]);
+		expect(editor.range).toEqual({ start: 2, end: 3 });
+		editor.moveSegment(0, 1);
+		expect(editor.segments.map((s) => s.start)).toEqual([2, 0, 1]);
+		expect(editor.range).toEqual({ start: 2, end: 3 });
+		// Nowhere to go: nothing moves.
+		editor.moveSegment(0, -1);
+		editor.moveSegment(2, 1);
+		expect(editor.segments.map((s) => s.start)).toEqual([2, 0, 1]);
+	});
+
+	it('counts the frames of every one, and refuses too many in all', () => {
+		const { editor } = setup();
+		editor.fps = 10;
+		editor.range = { start: 0, end: 1 };
+		editor.addSegment();
+		editor.range = { start: 5, end: 5.5 };
+		expect(editor.frameCount).toBe(15);
+		editor.setMedia({ ...media, duration: 600 });
+		editor.fps = 30;
+		editor.range = { start: 0, end: 15 };
+		editor.addSegment();
+		expect(editor.frameCount).toBe(900);
+		expect(editor.tooLong).toBe(true);
+	});
+
+	it('makes one animation of every segment in turn, from the stretch that spans them', async () => {
+		const { editor, encoders } = setup();
+		editor.fps = 10;
+		editor.width = 160;
+		editor.range = { start: 3, end: 3.3 };
+		editor.addSegment();
+		editor.range = { start: 0.5, end: 0.7 };
+		const calls: string[] = [];
+		const source = fakeSource();
+		const made = await editor.render({
+			async prepare(range) {
+				calls.push(`prepare ${range.start}-${range.end}`);
+			},
+			frameAt: source.frameAt
+		});
+		expect(calls).toEqual(['prepare 0.5-3.3']);
+		expect(source.requests.map((r) => r.time).sort((a, b) => a - b)).toEqual([
+			0.5, 0.6, 3, 3.1, 3.2
+		]);
+		expect(encoders[0].calls[0]).toBe('begin gif 160x90 10 fps q75 from 5');
+		expect(made).toMatchObject({
+			frames: 5,
+			duration: 0.5,
+			fps: 10,
+			segments: [
+				{ start: 3, end: 3.3 },
+				{ start: 0.5, end: 0.7 }
+			]
+		});
+		const gif = decodeGif(new Uint8Array(await made!.blob.arrayBuffer()));
+		expect(gif.frames.map((f) => f.canvas[0])).toEqual([30, 31, 32, 5, 6]);
+
+		// What was made stays as it was, whatever is edited next.
+		editor.range = { start: 1, end: 2 };
+		expect(made!.segments[1]).toEqual({ start: 0.5, end: 0.7 });
+	});
+
+	it("takes a GIF's palette from every segment, a short one whole", async () => {
+		const { editor, encoders } = setup();
+		editor.fps = 10;
+		editor.width = 160;
+		editor.range = { start: 0, end: 3 };
+		editor.addSegment();
+		editor.range = { start: 5, end: 5.2 };
+		const source = fakeSource();
+		await editor.render(source);
+		expect(encoders[0].calls[0]).toBe('begin gif 160x90 10 fps q75 from 16');
+		// Taken first, for the palette: 14 of the first segment's 30 frames, and both of the
+		// second's (spread over all 32, its first was left out).
+		const samples = source.requests.slice(0, 16).map((r) => r.time);
+		expect(samples.filter((t) => t >= 5)).toEqual([5, 5.1]);
+		expect(samples.filter((t) => t < 5)).toHaveLength(14);
+		// And none taken twice.
+		expect(source.requests).toHaveLength(32);
 	});
 });

@@ -2,7 +2,7 @@
 import animateWorkerUrl from '../../workers/animate.worker.ts?worker&url';
 import { trustedWorkerUrl } from '#lib/trusted-types.ts';
 import { WorkerClient, type Endpoint } from '#lib/workers/protocol.ts';
-import type { AnimationEncoder } from './editor.svelte';
+import type { AnimationEncoder } from './maker.svelte';
 import type { AnimationFormat } from './formats';
 
 /** Nothing to fetch: the encoders are plain code, bundled with the worker. */

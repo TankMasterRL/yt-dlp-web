@@ -47,6 +47,7 @@ page (Svelte 5)                     src/routes/, src/lib/ui/
      ├─ remux worker (on demand)    FFmpeg → OPFS                     src/workers/remux.worker.ts
      └─ animations (library page)   <video> frames → animate worker   src/lib/animate/, src/workers/animate.worker.ts
           kept in memory to view    AnimationGallery, gone on reload   src/lib/animate/gallery.svelte.ts
+          joined end to end         ImageDecoder frames → made again   src/lib/animate/{joiner.svelte,join,decode}.ts
           files viewed from disk    headers read, never stored         src/lib/animate/{read,opened}.ts
 
 Worker                              worker/src/
@@ -227,6 +228,11 @@ The dialog plays the file from a `blob:` URL, like the player, and lays two cont
   side by side, meeting at its middle, so both stay in reach.
 - **A crop**: a box with eight handles over the picture (`CropBox.svelte`), in the video's own
   pixels. The stage has exactly the video's shape, so the box's percentages are the picture's.
+- **Segments**: _Add segment_ adds another stretch of the same video, as long as the one being
+  edited and right after it, and the animation plays them in turn. The time range edits whichever
+  is selected; the zoom bar marks the others, and a row of chips above the track selects, reorders
+  and removes them. A made animation and its file name name every stretch
+  (`bbf-360 (0.5s-1.0s, 1.5s-2.0s).gif`).
 
 The rules both follow (clamping, minimum sizes, frame times, delays) are pure functions in
 `src/lib/animate/clip.ts`, and `AnimationEditor` (`editor.svelte.ts`) holds the choices — range,
@@ -264,7 +270,7 @@ crop, format, quality, frame rate, width — and does the work:
 
 | Format  | Encoder                                                                                                                                                                                                                                                                                                                                                          | Timing                         |
 | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| GIF     | `gif.ts`, `quantize.ts`: one median-cut palette from up to 16 frames spread over the range (taken first, not taken again), ordered dithering, LZW, only the changed rectangle after frame one                                                                                                                                                                    | centiseconds, rounding carried |
+| GIF     | `gif.ts`, `quantize.ts`: one median-cut palette from up to 16 frames spread over the range, a share from each segment or joined image in turn (taken first, not taken again), ordered dithering, LZW, only the changed rectangle after frame one                                                                                                                 | centiseconds, rounding carried |
 | APNG    | `apng.ts`: per-row PNG filters, zlib by `CompressionStream`, only the changed rectangle (transparent where unchanged) after frame one                                                                                                                                                                                                                            | exact: delays in 1/fps         |
 | JPEG XL | `jxl.ts`: lossless modular mode written by hand — YCoCg, the gradient predictor, one MA-tree leaf per channel, prefix codes, runs as LZ77 copies, 256×256 groups                                                                                                                                                                                                 | exact: ticks of 1/fps          |
 | WebP    | `webp.ts`: the browser's WebP encoder (`OffscreenCanvas.convertToBlob`) makes each frame a lossy VP8 still; the app muxes them (`VP8X`, `ANIM`, `ANMF`)                                                                                                                                                                                                          | milliseconds, rounding carried |
@@ -287,6 +293,18 @@ page lists them under _Animations_, newest first, each card the animation itself
 full size in a viewer that steps through them (`AnimationViewer.svelte`). Every image shows its
 file through a `blob:` URL of its own, revoked as the image goes (`object-url.ts`): an animation
 removed, or the page left, holds no bytes alive.
+
+Animated images can also be joined end to end into one (`src/lib/ui/JoinDialog.svelte`,
+`AnimationJoiner` in `src/lib/animate/joiner.svelte.ts`): animations made in the tab — from under
+a result, from a card, or picked in the dialog — and GIF, PNG, WebP, AVIF or JPEG XL files from the
+device. The browser reads every frame of each with WebCodecs' `ImageDecoder` (`decode.ts`, the
+type sniffed from the bytes), so joining is offered only where it exists. The joined animation
+plays each part whole in turn, at the first part's shape; another shape is fitted in whole,
+centred, on black (`join.ts`). Frame _i_ is the picture shown at the middle of its time,
+`(i + 0.5) / fps`, so a part whose delays were rounded (a GIF's centiseconds) still gives each of
+its frames once, and the rate starts at the slowest that shows every frame of every part evenly
+(`joinFps`). It is made by the same render loop and animate worker as the editor's
+(`AnimationMaker` in `maker.svelte.ts`) and kept in the gallery the same way, naming what it joins.
 
 The same viewer shows animated images the person already has, without making them: _View animated
 images…_ picks GIF, PNG, WebP, AVIF or JPEG XL files, and the viewer steps through them straight

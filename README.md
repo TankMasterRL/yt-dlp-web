@@ -47,8 +47,9 @@ Cloudflare Worker: holds no secrets, stores nothing, parses nothing
   its pictures, which marks each frame the animation will take (slide the whole stretch along by the
   tab under it, zoom the timeline in, and step its ends a frame at a time with the arrow keys), drag
   the crop handles over the picture, choose the format, frame rate and width, and the page makes a
-  looping animation. The browser decodes the frames itself; a worker encodes them, with no FFmpeg
-  needed:
+  looping animation. _Add segment_ adds another stretch of the same video, played after the one
+  before: one animation of several stretches, in the order you choose. The browser decodes the
+  frames itself; a worker encodes them, with no FFmpeg needed:
 
   | Format  | Made by                                                      | Where                                    |
   | ------- | ------------------------------------------------------------ | ---------------------------------------- |
@@ -63,6 +64,15 @@ Cloudflare Worker: holds no secrets, stores nothing, parses nothing
   Every animation made is kept under _Animations_ on the library page, playing, to view again
   full size, step through, save or remove. They are held in the tab's memory only, never stored:
   reloading or closing the tab lets them go, so save the ones you want.
+
+- **Animated images joined end to end.** _Join with other animated images…_ under an animation
+  just made, _Join_ on any of them under _Animations_, or _Join animated images…_ in the library
+  makes one animation of several, in any format the page can make: animations made in the tab
+  and GIF, PNG, WebP, AVIF or JPEG XL files from the device, each played whole in turn, in the
+  order you choose. They join at a frame rate that shows every frame of each (the page says when
+  one can't step evenly), at the first one's shape; one of another shape is fitted in on black.
+  The browser reads their frames (WebCodecs' `ImageDecoder`): where it can't, joining isn't
+  offered.
 
 - **Animated images you already have.** _View animated images…_ in the library opens GIF, PNG
   (APNG), WebP, AVIF and JPEG XL files straight from disk in the same viewer, without making them:
